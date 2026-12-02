@@ -266,6 +266,12 @@ private fun ModelSettingsPage(settings: Settings, vm: SettingVM, contentPadding:
         providers = settings.providers,
         type = ModelType.CHAT,
     )
+    val imageGenerationModel = rememberModelListState(
+        modelId = settings.imageGenerationModelId,
+        providers = settings.providers,
+        type = ModelType.IMAGE,
+        fallbackToAllTypes = true,
+    )
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -420,6 +426,20 @@ private fun ModelSettingsPage(settings: Settings, vm: SettingVM, contentPadding:
                 )
             }
         }
+        item {
+            val containerColor = MaterialTheme.colorScheme.secondaryContainer
+            val contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+            CardGroup {
+                modelItem(
+                    icon = HugeIcons.Image02,
+                    title = R.string.setting_model_page_image_model,
+                    description = R.string.setting_model_page_image_model_desc,
+                    state = imageGenerationModel,
+                    iconContainerColor = containerColor,
+                    iconContentColor = contentColor,
+                )
+            }
+        }
     }
 
     ModelListSheet(state = chatModel) {
@@ -445,6 +465,9 @@ private fun ModelSettingsPage(settings: Settings, vm: SettingVM, contentPadding:
     }
     ModelListSheet(state = proactiveModel) {
         vm.updateSettings { latest -> latest.copy(proactiveMessageModelId = it.id) }
+    }
+    ModelListSheet(state = imageGenerationModel) {
+        vm.updateSettings { latest -> latest.copy(imageGenerationModelId = it.id) }
     }
 }
 

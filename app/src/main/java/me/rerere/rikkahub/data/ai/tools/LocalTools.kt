@@ -153,6 +153,11 @@ sealed class LocalToolOption {
     @SerialName("show_image")
     data object ShowImage : LocalToolOption()
 
+    /** 调用已配置的生图提供商（如 NovelAI）生成图片并在聊天中展示。 */
+    @Serializable
+    @SerialName("generate_image")
+    data object GenerateImage : LocalToolOption()
+
     /** 静态检查代码（Python 真分析，其余语言浅层提示）。 */
     @Serializable
     @SerialName("check_code")
@@ -519,6 +524,7 @@ class LocalTools(
     // 通用文本差异对比（替换原先的二进制对比）
     val diffTextTool by lazy { buildDiffTextTool(context) }
     val showImageTool by lazy { buildShowImageTool(context) }
+    val generateImageTool by lazy { buildGenerateImageTool(settingsStore, filesManager) }
     val codeCheckTool by lazy { buildCodeCheckTool(context) }
 
     /** 按选项分组：懒加载按组登记，模型只在需要时加载 */
@@ -560,6 +566,9 @@ class LocalTools(
         }
         if (options.contains(LocalToolOption.ShowImage)) {
             tools.add(showImageTool)
+        }
+        if (options.contains(LocalToolOption.GenerateImage)) {
+            tools.add(generateImageTool)
         }
 
         if (options.contains(LocalToolOption.CodeCheck)) {
@@ -634,6 +643,7 @@ fun LocalToolOption.groupId(): String = when (this) {
     LocalToolOption.ChartDisplay -> "chart"
     LocalToolOption.DiffText -> "diff"
     LocalToolOption.ShowImage -> "image"
+    LocalToolOption.GenerateImage -> "generate_image"
     LocalToolOption.CodeCheck -> "code"
     LocalToolOption.SubAgent -> "subagent"
     LocalToolOption.PhoneUse, LocalToolOption.PhoneControlLegacy -> "phone"

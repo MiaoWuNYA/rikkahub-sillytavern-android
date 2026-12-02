@@ -11,13 +11,22 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Add01
 import me.rerere.hugeicons.stroke.Delete01
+import me.rerere.hugeicons.stroke.Refresh03
+import me.rerere.hugeicons.stroke.View
+import me.rerere.hugeicons.stroke.ViewOff
 import me.rerere.mediagen.model.MediaGenerationModel
 import me.rerere.mediagen.model.MediaKind
 import me.rerere.mediagen.provider.MediaGenerationProviderSetting
@@ -35,6 +44,7 @@ val MediaGenerationProviderSetting.typeName: String
         is MediaGenerationProviderSetting.Volcengine -> stringResource(R.string.media_provider_type_volcengine)
         is MediaGenerationProviderSetting.MiniMax -> "MiniMax"
         is MediaGenerationProviderSetting.OpenRouter -> "OpenRouter"
+        is MediaGenerationProviderSetting.NovelAI -> "NovelAI"
     }
 
 val MediaKind.label: String
@@ -79,21 +89,65 @@ fun MediaGenerationProviderConfigure(
                 )
             }
 
-            formItem(headlineContent = { Text("API Key") }) {
+            formItem(
+                headlineContent = {
+                    Text(
+                        if (setting is MediaGenerationProviderSetting.NovelAI) {
+                            stringResource(R.string.setting_provider_page_novelai_api_token)
+                        } else {
+                            "API Key"
+                        }
+                    )
+                },
+                supportingContent = if (setting is MediaGenerationProviderSetting.NovelAI) {
+                    { Text(stringResource(R.string.setting_provider_page_novelai_api_token_hint)) }
+                } else null,
+            ) {
+                var apiKeyVisible by remember { mutableStateOf(false) }
                 OutlinedTextField(
                     value = setting.apiKey,
                     onValueChange = { onValueChange(setting.copyProvider(apiKey = it.trim())) },
                     modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
+                    singleLine = true,
+                    visualTransformation = if (apiKeyVisible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = { apiKeyVisible = !apiKeyVisible }) {
+                            Icon(
+                                imageVector = if (apiKeyVisible) HugeIcons.ViewOff else HugeIcons.View,
+                                contentDescription = null,
+                            )
+                        }
+                    },
                 )
             }
 
             formItem(headlineContent = { Text("Base URL") }) {
+                val defaultBaseUrl = remember(setting::class) {
+                    if (setting is MediaGenerationProviderSetting.NovelAI) {
+                        MediaGenerationProviderSetting.NovelAI().baseUrl
+                    } else {
+                        null
+                    }
+                }
                 OutlinedTextField(
                     value = setting.baseUrl,
                     onValueChange = { onValueChange(setting.copyProvider(baseUrl = it.trim())) },
                     modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
+                    singleLine = true,
+                    trailingIcon = if (defaultBaseUrl != null && setting.baseUrl != defaultBaseUrl) {
+                        {
+                            IconButton(onClick = { onValueChange(setting.copyProvider(baseUrl = defaultBaseUrl)) }) {
+                                Icon(
+                                    imageVector = HugeIcons.Refresh03,
+                                    contentDescription = stringResource(R.string.setting_model_page_reset_to_default),
+                                )
+                            }
+                        }
+                    } else null,
                 )
             }
 
@@ -116,6 +170,51 @@ fun MediaGenerationProviderConfigure(
                         singleLine = true
                     )
                 }
+            }
+        }
+
+        if (setting is MediaGenerationProviderSetting.NovelAI) {
+            CardGroup {
+                novelAISamplerItem(
+                    sampler = setting.defaultSampler,
+                    onSelect = { onValueChange(setting.copy(defaultSampler = it)) },
+                )
+                novelAINoiseScheduleItem(
+                    noiseSchedule = setting.defaultNoiseSchedule,
+                    onSelect = { onValueChange(setting.copy(defaultNoiseSchedule = it)) },
+                )
+                novelAIStepsAndScaleItem(
+                    steps = setting.defaultSteps,
+                    scale = setting.defaultScale,
+                    onStepsChange = { onValueChange(setting.copy(defaultSteps = it)) },
+                    onScaleChange = { onValueChange(setting.copy(defaultScale = it)) },
+                )
+            }
+
+            CardGroup {
+                novelAIUcPresetItem(
+                    ucPresetId = setting.ucPresetId,
+                    onSelect = { onValueChange(setting.copy(ucPresetId = it)) },
+                )
+                novelAIQualityPresetItem(
+                    qualityPresetId = setting.qualityPresetId,
+                    onSelect = { onValueChange(setting.copy(qualityPresetId = it)) },
+                )
+                novelAINegativePromptItem(
+                    negativePrompt = setting.defaultNegativePrompt,
+                    onValueChange = { onValueChange(setting.copy(defaultNegativePrompt = it)) },
+                )
+            }
+
+            CardGroup {
+                novelAIAllowPaidItem(
+                    allowPaidGeneration = setting.allowPaidGeneration,
+                    onCheckedChange = { onValueChange(setting.copy(allowPaidGeneration = it)) },
+                )
+                novelAIExtraParametersItem(
+                    extraParametersJson = setting.extraParametersJson,
+                    onValueChange = { onValueChange(setting.copy(extraParametersJson = it)) },
+                )
             }
         }
 

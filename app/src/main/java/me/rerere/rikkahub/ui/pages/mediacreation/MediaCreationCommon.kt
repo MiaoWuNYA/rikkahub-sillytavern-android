@@ -193,6 +193,12 @@ internal fun MediaGenerationProviderSetting.presets(kind: MediaKind): MediaCreat
             durations = listOf(4, 5, 6, 8, 10),
         )
     }
+
+    is MediaGenerationProviderSetting.NovelAI -> MediaCreationPresets(
+        resolutions = listOf("832x1216", "1216x832", "1024x1024"),
+        aspectRatios = listOf("2:3", "3:2", "1:1"),
+        counts = if (allowPaidGeneration) IMAGE_COUNTS else listOf(1),
+    )
 }
 
 private val IMAGE_COUNTS = listOf(1, 2, 3, 4)

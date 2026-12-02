@@ -3,11 +3,17 @@ package me.rerere.rikkahub.ui.pages.setting.components
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.ProgressIndicatorDefaults
@@ -17,7 +23,11 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
+import androidx.compose.material3.ToggleButtonSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,9 +37,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import me.rerere.common.novelai.NovelAIModels
+import me.rerere.common.novelai.NovelAIProtocol
+import me.rerere.common.novelai.validateNovelAIExtraParametersJson
 import me.rerere.ui.toast.ToastType
 import me.rerere.ai.provider.ClaudePromptCacheTtl
 import me.rerere.ai.provider.ProviderSetting
@@ -122,6 +139,7 @@ fun ProviderConfigure(
 
             is ProviderSetting.Google -> ProviderConfigureGoogle(provider, onEdit)
             is ProviderSetting.Claude -> ProviderConfigureClaude(provider, onEdit)
+            is ProviderSetting.NovelAI -> ProviderConfigureNovelAI(provider, onEdit)
             is ProviderSetting.ChatGPT -> ProviderConfigureAccount(
                 provider = provider,
                 onEdit = onEdit,
@@ -162,6 +180,7 @@ fun ProviderSetting.convertTo(type: KClass<out ProviderSetting>): ProviderSettin
         ProviderSetting.OpenAI::class -> ProviderSetting.OpenAI().baseUrl
         ProviderSetting.Google::class -> ProviderSetting.Google().baseUrl
         ProviderSetting.Claude::class -> ProviderSetting.Claude().baseUrl
+        ProviderSetting.NovelAI::class -> ProviderSetting.NovelAI().baseUrl
         else -> error("Unsupported provider type: $type")
     }
     val convertedBaseUrl = source?.baseUrl?.convertToTargetBaseUrl(targetDefaultBaseUrl) ?: targetDefaultBaseUrl
@@ -185,6 +204,12 @@ fun ProviderSetting.convertTo(type: KClass<out ProviderSetting>): ProviderSettin
             description = this.description, shortDescription = this.shortDescription,
             apiKey = apiKey, baseUrl = convertedBaseUrl
         )
+        ProviderSetting.NovelAI::class -> ProviderSetting.NovelAI(
+            id = this.id, enabled = this.enabled, name = this.name, models = this.models,
+            customHeaders = this.customHeaders, builtIn = this.builtIn,
+            description = this.description, shortDescription = this.shortDescription,
+            apiKey = apiKey, baseUrl = convertedBaseUrl
+        )
         else -> error("Unsupported provider type: $type")
     }
     // 沿用用户配的额度查询
@@ -200,6 +225,7 @@ internal fun ProviderSetting.ApiKey.defaultBaseUrlForReset(): String {
         is ProviderSetting.OpenAI -> ProviderSetting.OpenAI().baseUrl
         is ProviderSetting.Google -> ProviderSetting.Google().baseUrl
         is ProviderSetting.Claude -> ProviderSetting.Claude().baseUrl
+        is ProviderSetting.NovelAI -> ProviderSetting.NovelAI().baseUrl
     }
 }
 
@@ -678,4 +704,446 @@ private fun ProviderConfigureGoogle(
             )
         }
     }
+}
+
+private val NOVELAI_RESOLUTION_PRESETS = listOf(
+    832 to 1216,
+    1216 to 832,
+    1024 to 1024,
+)
+
+@Composable
+private fun ProviderConfigureNovelAI(
+    provider: ProviderSetting.NovelAI,
+    onEdit: (provider: ProviderSetting) -> Unit,
+) {
+    CardGroup {
+        nameItem(provider, onEdit)
+        textFieldItem(
+            label = R.string.setting_provider_page_novelai_api_token,
+            value = provider.apiKey,
+            onValueChange = { onEdit(provider.copy(apiKey = it.trim())) },
+            secret = true,
+            maxLines = 3,
+            supportingText = {
+                Text(stringResource(R.string.setting_provider_page_novelai_api_token_hint))
+            },
+        )
+        textFieldItem(
+            label = R.string.setting_provider_page_novelai_image_base_url,
+            value = provider.baseUrl,
+            onValueChange = { onEdit(provider.copy(baseUrl = it.trim())) },
+            isError = provider.baseUrl.isNotBlank() && !provider.baseUrl.isValidBaseUrl(),
+            trailingIcon = resetBaseUrlButton(provider) {
+                onEdit(provider.copy(baseUrl = provider.defaultBaseUrlForReset()))
+            },
+        )
+        textFieldItem(
+            label = R.string.setting_provider_page_novelai_text_base_url,
+            value = provider.textBaseUrl,
+            onValueChange = { onEdit(provider.copy(textBaseUrl = it.trim())) },
+            isError = provider.textBaseUrl.isNotBlank() && !provider.textBaseUrl.isValidBaseUrl(),
+            supportingText = {
+                Text(stringResource(R.string.setting_provider_page_novelai_text_base_url_hint))
+            },
+            trailingIcon = if (provider.textBaseUrl != NovelAIProtocol.DEFAULT_TEXT_BASE_URL) {
+                {
+                    IconButton(
+                        onClick = {
+                            onEdit(provider.copy(textBaseUrl = NovelAIProtocol.DEFAULT_TEXT_BASE_URL))
+                        },
+                    ) {
+                        Icon(
+                            imageVector = HugeIcons.Refresh03,
+                            contentDescription = stringResource(R.string.setting_model_page_reset_to_default),
+                        )
+                    }
+                }
+            } else null,
+        )
+    }
+
+    CardGroup {
+        novelAISamplerItem(
+            sampler = provider.defaultSampler,
+            onSelect = { onEdit(provider.copy(defaultSampler = it)) },
+        )
+        novelAINoiseScheduleItem(
+            noiseSchedule = provider.defaultNoiseSchedule,
+            onSelect = { onEdit(provider.copy(defaultNoiseSchedule = it)) },
+        )
+        novelAIResolutionItem(
+            width = provider.defaultWidth,
+            height = provider.defaultHeight,
+            onResolutionChange = { w, h ->
+                onEdit(provider.copy(defaultWidth = w, defaultHeight = h))
+            },
+        )
+        novelAIStepsAndScaleItem(
+            steps = provider.defaultSteps,
+            scale = provider.defaultScale,
+            onStepsChange = { onEdit(provider.copy(defaultSteps = it)) },
+            onScaleChange = { onEdit(provider.copy(defaultScale = it)) },
+        )
+    }
+
+    CardGroup {
+        novelAIUcPresetItem(
+            ucPresetId = provider.ucPresetId,
+            onSelect = { onEdit(provider.copy(ucPresetId = it)) },
+        )
+        novelAIQualityPresetItem(
+            qualityPresetId = provider.qualityPresetId,
+            onSelect = { onEdit(provider.copy(qualityPresetId = it)) },
+        )
+        novelAINegativePromptItem(
+            negativePrompt = provider.defaultNegativePrompt,
+            onValueChange = { onEdit(provider.copy(defaultNegativePrompt = it)) },
+        )
+    }
+
+    CardGroup {
+        novelAIAllowPaidItem(
+            allowPaidGeneration = provider.allowPaidGeneration,
+            onCheckedChange = { onEdit(provider.copy(allowPaidGeneration = it)) },
+        )
+        novelAIExtraParametersItem(
+            extraParametersJson = provider.extraParametersJson,
+            onValueChange = { onEdit(provider.copy(extraParametersJson = it)) },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+private fun CardGroupScope.novelAIResolutionItem(
+    width: Int,
+    height: Int,
+    onResolutionChange: (Int, Int) -> Unit,
+) = formItem(
+    headlineContent = { Text(stringResource(R.string.setting_provider_page_novelai_resolution)) },
+    supportingContent = { Text(stringResource(R.string.setting_provider_page_novelai_resolution_opus_hint)) },
+) {
+    val currentPair = width to height
+    var customMode by remember { mutableStateOf(currentPair !in NOVELAI_RESOLUTION_PRESETS) }
+    var widthText by remember { mutableStateOf(width.toString()) }
+    var heightText by remember { mutableStateOf(height.toString()) }
+
+    LaunchedEffect(width) {
+        if (widthText.toIntOrNull() != width) {
+            widthText = width.toString()
+        }
+    }
+    LaunchedEffect(height) {
+        if (heightText.toIntOrNull() != height) {
+            heightText = height.toString()
+        }
+    }
+
+    FlowRow(
+        modifier = Modifier.selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        NOVELAI_RESOLUTION_PRESETS.forEach { preset ->
+            val labelRes = when (preset) {
+                832 to 1216 -> R.string.setting_provider_page_novelai_resolution_portrait
+                1216 to 832 -> R.string.setting_provider_page_novelai_resolution_landscape
+                else -> R.string.setting_provider_page_novelai_resolution_square
+            }
+            NovelAIChoiceChip(
+                selected = !customMode && currentPair == preset,
+                text = stringResource(labelRes),
+                onClick = {
+                    customMode = false
+                    widthText = preset.first.toString()
+                    heightText = preset.second.toString()
+                    onResolutionChange(preset.first, preset.second)
+                },
+            )
+        }
+        NovelAIChoiceChip(
+            selected = customMode,
+            text = stringResource(R.string.setting_provider_page_context_length_custom),
+            onClick = { customMode = true },
+        )
+    }
+
+    AnimatedVisibility(visible = customMode) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                value = widthText,
+                onValueChange = { raw ->
+                    val filtered = raw.filter { it.isDigit() }
+                    widthText = filtered
+                    filtered.toIntOrNull()?.takeIf { it >= 64 }?.let { onResolutionChange(it, height) }
+                },
+                label = { Text(stringResource(R.string.setting_provider_page_novelai_width)) },
+                singleLine = true,
+                isError = (widthText.toIntOrNull() ?: 0) < 64,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedTextField(
+                value = heightText,
+                onValueChange = { raw ->
+                    val filtered = raw.filter { it.isDigit() }
+                    heightText = filtered
+                    filtered.toIntOrNull()?.takeIf { it >= 64 }?.let { onResolutionChange(width, it) }
+                },
+                label = { Text(stringResource(R.string.setting_provider_page_novelai_height)) },
+                singleLine = true,
+                isError = (heightText.toIntOrNull() ?: 0) < 64,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun NovelAIChoiceChip(
+    selected: Boolean,
+    text: String,
+    onClick: () -> Unit,
+) {
+    ToggleButton(
+        checked = selected,
+        onCheckedChange = { onClick() },
+        modifier = Modifier.semantics { role = Role.RadioButton },
+        buttonSize = ToggleButtonSize.ExtraSmall,
+        colors = ToggleButtonDefaults.colors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ),
+    ) {
+        Text(text)
+    }
+}
+
+internal fun novelAISamplerLabel(sampler: String): String = when (sampler) {
+    "k_euler_ancestral" -> "Euler A"
+    "k_euler" -> "Euler"
+    "k_dpmpp_2m" -> "DPM++ 2M"
+    "k_dpmpp_2m_sde" -> "DPM++ 2M SDE"
+    "k_dpmpp_2s_ancestral" -> "DPM++ 2S A"
+    "k_dpmpp_sde" -> "DPM++ SDE"
+    "ddim_v3" -> "DDIM V3"
+    else -> sampler
+}
+
+internal fun novelAINoiseScheduleLabel(schedule: String): String = when (schedule) {
+    "karras" -> "Karras"
+    "exponential" -> "Exponential"
+    "polyexponential" -> "Polyexp"
+    else -> schedule
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+internal fun CardGroupScope.novelAISamplerItem(
+    sampler: String,
+    onSelect: (String) -> Unit,
+) = formItem(
+    headlineContent = { Text(stringResource(R.string.setting_provider_page_novelai_sampler)) },
+) {
+    FlowRow(
+        modifier = Modifier.selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        NovelAIModels.VALID_SAMPLERS.forEach { option ->
+            NovelAIChoiceChip(
+                selected = sampler == option,
+                text = novelAISamplerLabel(option),
+                onClick = { onSelect(option) },
+            )
+        }
+    }
+}
+
+internal fun CardGroupScope.novelAINoiseScheduleItem(
+    noiseSchedule: String,
+    onSelect: (String) -> Unit,
+) = formItem(
+    headlineContent = { Text(stringResource(R.string.setting_provider_page_novelai_noise_schedule)) },
+) {
+    ConnectedChoiceButtons(
+        options = NovelAIModels.VALID_NOISE_SCHEDULES,
+        selected = noiseSchedule,
+        onSelect = onSelect,
+    ) { option, selected ->
+        ConnectedChoiceLabel(
+            text = novelAINoiseScheduleLabel(option),
+            selected = selected,
+        )
+    }
+}
+
+internal fun CardGroupScope.novelAIStepsAndScaleItem(
+    steps: Int,
+    scale: Float,
+    onStepsChange: (Int) -> Unit,
+    onScaleChange: (Float) -> Unit,
+) = formItem {
+    var stepsText by remember { mutableStateOf(steps.toString()) }
+    var scaleText by remember { mutableStateOf(scale.toString()) }
+
+    LaunchedEffect(steps) {
+        if (stepsText.toIntOrNull() != steps) {
+            stepsText = steps.toString()
+        }
+    }
+    LaunchedEffect(scale) {
+        if (scaleText.toFloatOrNull() != scale) {
+            scaleText = scale.toString()
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OutlinedTextField(
+            value = stepsText,
+            onValueChange = { raw ->
+                val filtered = raw.filter { it.isDigit() }
+                stepsText = filtered
+                filtered.toIntOrNull()?.takeIf { it in 1..50 }?.let(onStepsChange)
+            },
+            label = { Text(stringResource(R.string.setting_provider_page_novelai_steps)) },
+            singleLine = true,
+            isError = (stepsText.toIntOrNull() ?: 0) !in 1..50,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.weight(1f),
+        )
+        OutlinedTextField(
+            value = scaleText,
+            onValueChange = { raw ->
+                val filtered = raw.filter { it.isDigit() || it == '.' }
+                scaleText = filtered
+                filtered.toFloatOrNull()?.takeIf { it in 0f..30f }?.let(onScaleChange)
+            },
+            label = { Text(stringResource(R.string.setting_provider_page_novelai_cfg_scale)) },
+            singleLine = true,
+            isError = (scaleText.toFloatOrNull() ?: -1f) !in 0f..30f,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+internal fun CardGroupScope.novelAIUcPresetItem(
+    ucPresetId: String,
+    onSelect: (String) -> Unit,
+) = formItem(
+    headlineContent = { Text(stringResource(R.string.setting_provider_page_novelai_uc_preset)) },
+) {
+    FlowRow(
+        modifier = Modifier.selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        NovelAIModels.UC_PRESETS.forEach { preset ->
+            val labelRes = when (preset) {
+                "heavy" -> R.string.setting_provider_page_novelai_uc_heavy
+                "light" -> R.string.setting_provider_page_novelai_uc_light
+                "furry" -> R.string.setting_provider_page_novelai_uc_furry
+                "human" -> R.string.setting_provider_page_novelai_uc_human
+                else -> R.string.setting_provider_page_novelai_uc_none
+            }
+            NovelAIChoiceChip(
+                selected = ucPresetId == preset,
+                text = stringResource(labelRes),
+                onClick = { onSelect(preset) },
+            )
+        }
+    }
+}
+
+internal fun CardGroupScope.novelAIQualityPresetItem(
+    qualityPresetId: String,
+    onSelect: (String) -> Unit,
+) = formItem(
+    headlineContent = { Text(stringResource(R.string.setting_provider_page_novelai_quality_preset)) },
+) {
+    ConnectedChoiceButtons(
+        options = NovelAIModels.QUALITY_PRESETS,
+        selected = qualityPresetId,
+        onSelect = onSelect,
+    ) { preset, selected ->
+        val labelRes = when (preset) {
+            "standard" -> R.string.setting_provider_page_novelai_quality_standard
+            "light" -> R.string.setting_provider_page_novelai_quality_light
+            else -> R.string.setting_provider_page_novelai_quality_none
+        }
+        ConnectedChoiceLabel(
+            text = stringResource(labelRes),
+            selected = selected,
+        )
+    }
+}
+
+internal fun CardGroupScope.novelAINegativePromptItem(
+    negativePrompt: String,
+    onValueChange: (String) -> Unit,
+) = formItem(
+    headlineContent = { Text(stringResource(R.string.setting_provider_page_novelai_negative_prompt)) },
+) {
+    OutlinedTextField(
+        value = negativePrompt,
+        onValueChange = onValueChange,
+        modifier = Modifier.fillMaxWidth(),
+        minLines = 2,
+        maxLines = 5,
+    )
+}
+
+internal fun CardGroupScope.novelAIAllowPaidItem(
+    allowPaidGeneration: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) = switchItem(
+    checked = allowPaidGeneration,
+    onCheckedChange = onCheckedChange,
+    headlineContent = { Text(stringResource(R.string.setting_provider_page_novelai_allow_paid)) },
+    supportingContent = {
+        Text(
+            text = stringResource(
+                if (allowPaidGeneration) {
+                    R.string.setting_provider_page_novelai_allow_paid_warning
+                } else {
+                    R.string.setting_provider_page_novelai_opus_guard_on
+                }
+            ),
+            color = if (allowPaidGeneration) MaterialTheme.colorScheme.error else Color.Unspecified,
+        )
+    },
+)
+
+internal fun CardGroupScope.novelAIExtraParametersItem(
+    extraParametersJson: String,
+    onValueChange: (String) -> Unit,
+) = formItem(
+    headlineContent = { Text(stringResource(R.string.setting_provider_page_novelai_extra_parameters)) },
+) {
+    val validation = remember(extraParametersJson) {
+        validateNovelAIExtraParametersJson(extraParametersJson)
+    }
+    OutlinedTextField(
+        value = extraParametersJson,
+        onValueChange = onValueChange,
+        modifier = Modifier.fillMaxWidth(),
+        minLines = 3,
+        maxLines = 10,
+        isError = validation.isFailure,
+        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetbrainsMono),
+        supportingText = {
+            if (validation.isFailure) {
+                Text(
+                    text = validation.exceptionOrNull()?.message.orEmpty(),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            } else {
+                Text(stringResource(R.string.setting_provider_page_novelai_extra_parameters_hint))
+            }
+        },
+    )
 }
