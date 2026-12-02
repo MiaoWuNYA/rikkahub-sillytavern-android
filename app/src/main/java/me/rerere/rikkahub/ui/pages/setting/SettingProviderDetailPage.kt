@@ -40,6 +40,7 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.FloatingToolbarDefaults.ScreenOffset
 import androidx.compose.material3.FloatingToolbarDefaults.floatingToolbarVerticalNestedScroll
@@ -60,6 +61,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -89,6 +91,7 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderManager
+import me.rerere.ai.provider.ProviderQuota
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.pluginOwner
 import me.rerere.ai.provider.TextGenerationParams
@@ -103,7 +106,9 @@ import me.rerere.hugeicons.stroke.Connect
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Delete02
 import me.rerere.hugeicons.stroke.FloppyDisk
+import me.rerere.hugeicons.stroke.MoneyBag02
 import me.rerere.hugeicons.stroke.Package01
+import me.rerere.hugeicons.stroke.Refresh03
 import me.rerere.hugeicons.stroke.Settings03
 import me.rerere.hugeicons.stroke.Share01
 import me.rerere.hugeicons.stroke.Tick01
@@ -119,6 +124,7 @@ import me.rerere.rikkahub.ui.components.ai.ProviderQuotaText
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.AutoAIIcon
 import me.rerere.rikkahub.ui.components.ui.CardGroup
+import me.rerere.rikkahub.ui.components.ui.CardGroupIcon
 import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceButtons
 import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceLabel
 import me.rerere.rikkahub.ui.components.ui.ConnectedMultiChoiceButtons
@@ -150,6 +156,7 @@ import me.rerere.ui.components.RikkaConfirmDialog
 import me.rerere.ui.components.Tooltip
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
+import kotlin.math.roundToInt
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
@@ -332,8 +339,9 @@ private fun SettingProviderConfigPage(
             )
 
             // 账号类的额度查询写死在 Provider 里，没有这一项；插件带来的供应商也不露（地址与取值路径由插件声明）
+            // NovelAI 使用原生 /user/subscription 查 Opus 与 Anlas，不用通用 QuotaQuery 模板
             (internalProvider as? ProviderSetting.ApiKey)
-                ?.takeIf { (it as? ProviderSetting.OpenAI)?.pluginOwner() == null }
+                ?.takeIf { (it as? ProviderSetting.OpenAI)?.pluginOwner() == null && it !is ProviderSetting.NovelAI }
                 ?.let { apiKeyProvider ->
                     SettingProviderQuotaQuery(
                         provider = apiKeyProvider,
@@ -344,6 +352,15 @@ private fun SettingProviderConfigPage(
                         onEdit = { internalProvider = apiKeyProvider.withQuotaQuery(it) }
                     )
                 }
+
+            val currentNovelAI = internalProvider as? ProviderSetting.NovelAI
+            val savedNovelAI = provider as? ProviderSetting.NovelAI
+            if (currentNovelAI != null && savedNovelAI != null) {
+                NovelAISubscriptionCard(
+                    savedProvider = savedNovelAI,
+                    currentProvider = currentNovelAI,
+                )
+            }
 
             // 硅基流动图标
             if (provider is ProviderSetting.OpenAI && provider.baseUrl.contains("siliconflow.cn")) {
@@ -442,6 +459,87 @@ private fun SettingProviderConfigPage(
                     Text(stringResource(R.string.delete))
                 }
             }
+        )
+    }
+}
+
+@Composable
+private fun NovelAISubscriptionCard(
+    savedProvider: ProviderSetting.NovelAI,
+    currentProvider: ProviderSetting.NovelAI,
+) {
+    val context = LocalContext.current
+    val providerManager = koinInject<ProviderManager>()
+    val scope = rememberCoroutineScope()
+    var state by remember { mutableStateOf<UiState<String>>(UiState.Idle) }
+
+    fun refresh(target: ProviderSetting.NovelAI) {
+        if (target.apiKey.isBlank()) {
+            state = UiState.Idle
+            return
+        }
+        scope.launch {
+            state = UiState.Loading
+            state = runCatching {
+                val quota = providerManager.getProviderByType(target).getQuota(target)
+                    ?: error(context.getString(R.string.setting_provider_page_test_quota_unavailable))
+                when (quota) {
+                    is ProviderQuota.Balance -> quota.value
+                    is ProviderQuota.UsageLimits -> quota.windows.joinToString(" · ") {
+                        "${it.usedPercent.roundToInt()}%"
+                    }
+                }
+            }.fold(
+                onSuccess = { UiState.Success(it) },
+                onFailure = { UiState.Error(it) },
+            )
+        }
+    }
+
+    LaunchedEffect(savedProvider.id, savedProvider.apiKey, savedProvider.baseUrl) {
+        if (savedProvider.apiKey.isNotBlank()) {
+            refresh(savedProvider)
+        } else {
+            state = UiState.Idle
+        }
+    }
+
+    CardGroup {
+        item(
+            leadingContent = { CardGroupIcon(HugeIcons.MoneyBag02) },
+            headlineContent = { Text(stringResource(R.string.setting_provider_page_novelai_subscription)) },
+            supportingContent = {
+                when (val current = state) {
+                    is UiState.Idle -> {
+                        Text(stringResource(R.string.setting_provider_page_novelai_subscription_enter_token))
+                    }
+                    is UiState.Loading -> {
+                        Text(stringResource(R.string.setting_provider_page_novelai_subscription_loading))
+                    }
+                    is UiState.Success -> Text(current.data)
+                    is UiState.Error -> Text(
+                        text = current.error.message.orEmpty(),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            trailingContent = {
+                if (state is UiState.Loading) {
+                    CircularWavyProgressIndicator(modifier = Modifier.size(24.dp))
+                } else {
+                    IconButton(
+                        enabled = currentProvider.apiKey.isNotBlank(),
+                        onClick = { refresh(currentProvider) },
+                    ) {
+                        Icon(
+                            imageVector = HugeIcons.Refresh03,
+                            contentDescription = stringResource(
+                                R.string.setting_provider_page_novelai_subscription_refresh
+                            ),
+                        )
+                    }
+                }
+            },
         )
     }
 }

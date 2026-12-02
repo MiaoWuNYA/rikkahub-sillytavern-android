@@ -79,6 +79,11 @@ fun MediaGenerationProviderSetting.capabilities(kind: MediaKind): MediaGeneratio
             MediaKind.IMAGE -> OPENROUTER_IMAGE
             MediaKind.VIDEO -> OPENROUTER_VIDEO
         }
+
+        is MediaGenerationProviderSetting.NovelAI -> when (kind) {
+            MediaKind.IMAGE -> NOVELAI_IMAGE
+            MediaKind.VIDEO -> null
+        }
     }
 
 // 图像接口不区分图片角色，统一当作参考图
@@ -185,4 +190,15 @@ private val OPENROUTER_VIDEO = MediaGenerationCapabilities(
     // 两者同时出现时接口不报错，但只按首尾帧生成，参考素材被忽略
     framesExcludeReferences = true,
     requiresRemoteInputs = true,
+)
+
+private val NOVELAI_IMAGE = MediaGenerationCapabilities(
+    parameters = setOf(
+        MediaGenerationParameter.COUNT,
+        MediaGenerationParameter.RESOLUTION,
+        MediaGenerationParameter.ASPECT_RATIO,
+        MediaGenerationParameter.SEED,
+    ),
+    imageRoles = emptySet(),
+    requiresPrompt = true,
 )

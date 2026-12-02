@@ -3,18 +3,18 @@ package me.rerere.ai.provider.providers.openai
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.stream.DecodeResult
 import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.provider.stream.StreamChunkDecoder
-import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.OpenRouterReasoningMetadata
+import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
@@ -50,7 +50,8 @@ internal class ChatCompletionsStreamDecoder(
                 responseModel = payload["model"]?.jsonPrimitive?.contentOrNull ?: responseModel
 
                 payload["choices"]?.jsonArrayOrNull?.firstOrNull()?.jsonObjectOrNull?.let { choice ->
-                    (choice["delta"]?.jsonObjectOrNull ?: choice["message"]?.jsonObjectOrNull)?.let { message ->
+                    val message = choice["delta"]?.jsonObjectOrNull ?: choice["message"]?.jsonObjectOrNull
+                    if (message != null) {
                         val messageWithoutTools = JsonObject(message.filterKeys { it != "tool_calls" })
                         addAll(streamState.append(parseMessage(messageWithoutTools), responseId))
 
@@ -76,6 +77,21 @@ internal class ChatCompletionsStreamDecoder(
                                 responseId,
                             ))
                         }
+                    } else {
+                        // NovelAI /oa/v1/chat/completions may emit completions-style `choices[0].text`
+                        choice["text"]?.jsonPrimitiveOrNull?.contentOrNull
+                            ?.takeIf { it.isNotEmpty() }
+                            ?.let { text ->
+                                addAll(
+                                    streamState.append(
+                                        UIMessage(
+                                            role = MessageRole.ASSISTANT,
+                                            parts = listOf(UIMessagePart.Text(text)),
+                                        ),
+                                        responseId,
+                                    )
+                                )
+                            }
                     }
                     choice["finish_reason"]?.jsonPrimitive?.contentOrNull?.let { finishReason = it }
                 }
@@ -196,6 +212,7 @@ internal class ChatCompletionsStreamDecoder(
         private var imageId: String? = null
         private val openToolIds = linkedSetOf<String>()
         private var lastToolId: String? = null
+
         // 中转站兼容：缓冲首段文本开头，凑满 "response" 长度或判定不匹配后再发出，
         // 使被拆分在多个 delta 中的前缀也能被完整剥离
         private var textHoldback: StringBuilder? = if (enableProxyFix) StringBuilder() else null
@@ -204,7 +221,9 @@ internal class ChatCompletionsStreamDecoder(
             message.parts.forEach { part ->
                 when (part) {
                     is UIMessagePart.Text -> if (part.text.isNotEmpty()) {
-                        addAll(closeReasoning()); addAll(closeImage()); addAll(closeTools())
+                        addAll(closeReasoning())
+                        addAll(closeImage())
+                        addAll(closeTools())
                         val delta: String? = if (textHoldback != null) {
                             val buffer = textHoldback!!.append(part.text)
                             val lower = buffer.toString().lowercase()
@@ -223,20 +242,26 @@ internal class ChatCompletionsStreamDecoder(
                         }
                         if (delta != null) {
                             val id = textId ?: nextId(sourceId, "text").also {
-                                textId = it; add(StreamChunk.TextStart(it))
+                                textId = it
+                                add(StreamChunk.TextStart(it))
                             }
                             add(StreamChunk.TextDelta(id, delta))
                         }
                     }
                     is UIMessagePart.Reasoning -> if (part.reasoning.isNotEmpty() || part.metadata != null) {
-                        addAll(closeText()); addAll(closeImage()); addAll(closeTools())
+                        addAll(closeText())
+                        addAll(closeImage())
+                        addAll(closeTools())
                         val id = reasoningId ?: nextId(sourceId, "reasoning").also {
-                            reasoningId = it; add(StreamChunk.ReasoningStart(it, part.metadata))
+                            reasoningId = it
+                            add(StreamChunk.ReasoningStart(it, part.metadata))
                         }
                         add(StreamChunk.ReasoningDelta(id, part.reasoning, part.metadata))
                     }
                     is UIMessagePart.Tool -> {
-                        addAll(closeText()); addAll(closeReasoning()); addAll(closeImage())
+                        addAll(closeText())
+                        addAll(closeReasoning())
+                        addAll(closeImage())
                         val id = part.toolCallId.ifBlank { lastToolId ?: nextId(sourceId, "tool") }
                         var nameDelta = part.toolName
                         if (openToolIds.add(id)) {
@@ -249,9 +274,12 @@ internal class ChatCompletionsStreamDecoder(
                         }
                     }
                     is UIMessagePart.Image -> {
-                        addAll(closeText()); addAll(closeReasoning()); addAll(closeTools())
+                        addAll(closeText())
+                        addAll(closeReasoning())
+                        addAll(closeTools())
                         val id = imageId ?: nextId(sourceId, "image").also {
-                            imageId = it; add(StreamChunk.ImageStart(it, metadata = part.metadata))
+                            imageId = it
+                            add(StreamChunk.ImageStart(it, metadata = part.metadata))
                         }
                         add(StreamChunk.ImageDelta(id, part.url.substringAfter(";base64,", part.url), part.metadata))
                     }
@@ -263,7 +291,10 @@ internal class ChatCompletionsStreamDecoder(
 
         fun finish(reason: String?, responseId: String?, model: String?): List<StreamChunk> = buildList {
             addAll(flushTextHoldback(responseId))
-            addAll(closeText()); addAll(closeReasoning()); addAll(closeImage()); addAll(closeTools())
+            addAll(closeText())
+            addAll(closeReasoning())
+            addAll(closeImage())
+            addAll(closeTools())
             add(StreamChunk.Finish(reason, responseId, model))
         }
 
@@ -275,19 +306,28 @@ internal class ChatCompletionsStreamDecoder(
             if (cleaned.isEmpty()) return emptyList()
             return buildList {
                 val id = textId ?: nextId(sourceId, "text").also {
-                    textId = it; add(StreamChunk.TextStart(it))
+                    textId = it
+                    add(StreamChunk.TextStart(it))
                 }
                 add(StreamChunk.TextDelta(id, cleaned))
             }
         }
 
-        private fun closeText() = textId?.let { textId = null; listOf(StreamChunk.TextEnd(it)) }.orEmpty()
-        private fun closeReasoning() = reasoningId?.let {
-            reasoningId = null; listOf(StreamChunk.ReasoningEnd(it))
+        private fun closeText() = textId?.let {
+            textId = null
+            listOf(StreamChunk.TextEnd(it))
         }.orEmpty()
-        private fun closeImage() = imageId?.let { imageId = null; listOf(StreamChunk.ImageEnd(it)) }.orEmpty()
+        private fun closeReasoning() = reasoningId?.let {
+            reasoningId = null
+            listOf(StreamChunk.ReasoningEnd(it))
+        }.orEmpty()
+        private fun closeImage() = imageId?.let {
+            imageId = null
+            listOf(StreamChunk.ImageEnd(it))
+        }.orEmpty()
         private fun closeTools() = openToolIds.toList().map { StreamChunk.ToolCallEnd(it) }.also {
-            openToolIds.clear(); lastToolId = null
+            openToolIds.clear()
+            lastToolId = null
         }
         private fun nextId(sourceId: String?, kind: String): String =
             "${sourceId?.takeIf(String::isNotBlank)?.let { "$it:" }.orEmpty()}$kind-${++sequence}"
