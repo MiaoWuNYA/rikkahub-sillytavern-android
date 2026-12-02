@@ -4,6 +4,8 @@ import androidx.compose.runtime.Composable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
+import me.rerere.common.novelai.NovelAIModels
+import me.rerere.common.novelai.NovelAIProtocol
 import kotlin.uuid.Uuid
 
 /** 账号登录得到的 OAuth 凭据 */
@@ -45,6 +47,7 @@ val ProviderSetting.supportsBuiltInSearch: Boolean
         is ProviderSetting.OpenAI -> useResponseApi
         is ProviderSetting.Google -> true
         is ProviderSetting.Claude -> true
+        is ProviderSetting.NovelAI -> false
         is ProviderSetting.Account -> true
     }
 
@@ -221,6 +224,58 @@ sealed class ProviderSetting {
         }
     }
 
+    @Serializable
+    @SerialName("novelai")
+    data class NovelAI(
+        override var id: Uuid = Uuid.random(),
+        override var enabled: Boolean = true,
+        override var name: String = "NovelAI",
+        override var models: List<Model> = DEFAULT_NOVELAI_MODELS,
+        override val quotaQuery: QuotaQuery = QuotaQuery(),
+        override val customHeaders: List<CustomHeader> = emptyList(),
+        @Transient override val builtIn: Boolean = false,
+        @Transient override val description: @Composable (() -> Unit) = {},
+        @Transient override val shortDescription: @Composable (() -> Unit) = {},
+        override var apiKey: String = "",
+        override var baseUrl: String = NovelAIProtocol.DEFAULT_BASE_URL,
+        var textBaseUrl: String = NovelAIProtocol.DEFAULT_TEXT_BASE_URL,
+        var defaultNegativePrompt: String = "",
+        var defaultSteps: Int = 23,
+        var defaultScale: Float = 7.0f,
+        var defaultSampler: String = "k_euler_ancestral",
+        var defaultNoiseSchedule: String = "karras",
+        var defaultWidth: Int = 832,
+        var defaultHeight: Int = 1216,
+        var ucPresetId: String = "heavy",
+        var qualityPresetId: String = "standard",
+        var allowPaidGeneration: Boolean = false,
+        var extraParametersJson: String = "",
+    ) : ApiKey() {
+        override fun withQuotaQuery(query: QuotaQuery): ApiKey = copy(quotaQuery = query)
+
+        override fun copyProvider(
+            id: Uuid,
+            enabled: Boolean,
+            name: String,
+            models: List<Model>,
+            customHeaders: List<CustomHeader>,
+            builtIn: Boolean,
+            description: @Composable (() -> Unit),
+            shortDescription: @Composable (() -> Unit),
+        ): ProviderSetting {
+            return this.copy(
+                id = id,
+                enabled = enabled,
+                name = name,
+                models = models,
+                customHeaders = customHeaders,
+                builtIn = builtIn,
+                description = description,
+                shortDescription = shortDescription,
+            )
+        }
+    }
+
     /** 用 API Key 鉴权、地址可以自填的提供商 */
     @Serializable
     sealed class ApiKey : ProviderSetting() {
@@ -336,3 +391,31 @@ sealed class ProviderSetting {
 
 /** 声明该供应商的插件 ID；用户自建的供应商返回 null。 */
 fun ProviderSetting.pluginOwner(): String? = (this as? ProviderSetting.OpenAI)?.pluginId
+
+val DEFAULT_NOVELAI_TEXT_MODELS: List<Model>
+    get() = NovelAIModels.TEXT_PRESETS.map { profile ->
+        Model(
+            modelId = profile.modelId,
+            displayName = profile.displayName,
+            type = ModelType.CHAT,
+            inputModalities = listOf(Modality.TEXT),
+            outputModalities = listOf(Modality.TEXT),
+            abilities = if (profile.supportsEnableThinking) listOf(ModelAbility.REASONING) else emptyList(),
+            contextWindowTokens = profile.contextLength,
+            contextLength = profile.contextLength,
+        )
+    }
+
+val DEFAULT_NOVELAI_IMAGE_MODELS: List<Model>
+    get() = NovelAIModels.PRESETS.map { profile ->
+        Model(
+            modelId = profile.modelId,
+            displayName = profile.displayName,
+            type = ModelType.IMAGE,
+            inputModalities = listOf(Modality.TEXT),
+            outputModalities = listOf(Modality.IMAGE),
+        )
+    }
+
+val DEFAULT_NOVELAI_MODELS: List<Model>
+    get() = DEFAULT_NOVELAI_TEXT_MODELS + DEFAULT_NOVELAI_IMAGE_MODELS

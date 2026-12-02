@@ -217,6 +217,50 @@ sealed class MediaGenerationProviderSetting {
         }
     }
 
+    @Serializable
+    @SerialName("novelai")
+    data class NovelAI(
+        override val id: Uuid = Uuid.random(),
+        override val name: String = "NovelAI",
+        override val apiKey: String = "",
+        override val baseUrl: String = "https://image.novelai.net",
+        override val models: List<MediaGenerationModel> = listOf(
+            MediaGenerationModel(modelId = "nai-diffusion-5-full", kind = MediaKind.IMAGE),
+            MediaGenerationModel(modelId = "nai-diffusion-5-full-medium", kind = MediaKind.IMAGE),
+            MediaGenerationModel(modelId = "nai-diffusion-5-curated", kind = MediaKind.IMAGE),
+            MediaGenerationModel(modelId = "nai-diffusion-4-5-full", kind = MediaKind.IMAGE),
+            MediaGenerationModel(modelId = "nai-diffusion-4-5-curated", kind = MediaKind.IMAGE),
+        ),
+        val defaultNegativePrompt: String = "",
+        val defaultSampler: String = "k_euler_ancestral",
+        val defaultNoiseSchedule: String = "karras",
+        val defaultSteps: Int = 23,
+        val defaultScale: Float = 7.0f,
+        val ucPresetId: String = "heavy",
+        val qualityPresetId: String = "standard",
+        val allowPaidGeneration: Boolean = false,
+        val extraParametersJson: String = "",
+    ) : MediaGenerationProviderSetting() {
+        override val supportedKinds: Set<MediaKind>
+            get() = setOf(MediaKind.IMAGE)
+
+        override fun copyProvider(
+            id: Uuid,
+            name: String,
+            apiKey: String,
+            baseUrl: String,
+            models: List<MediaGenerationModel>,
+        ): MediaGenerationProviderSetting {
+            return this.copy(
+                id = id,
+                name = name,
+                apiKey = apiKey,
+                baseUrl = baseUrl,
+                models = models,
+            )
+        }
+    }
+
     companion object {
         val Types by lazy {
             listOf(
@@ -225,6 +269,7 @@ sealed class MediaGenerationProviderSetting {
                 Volcengine::class,
                 MiniMax::class,
                 OpenRouter::class,
+                NovelAI::class,
             )
         }
     }

@@ -13,6 +13,10 @@ android {
         buildConfig = true
     }
 
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+
     defaultConfig {
 //        externalNativeBuild {
 //            cmake {

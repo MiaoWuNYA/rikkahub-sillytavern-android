@@ -35,14 +35,14 @@ import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
-import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.TextGenerationParams
-import me.rerere.ai.provider.stream.SseEvent
+import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.providers.PartGroup
 import me.rerere.ai.provider.providers.groupPartsByToolBoundary
+import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.registry.ModelRegistry
-import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.OpenRouterReasoningMetadata
+import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
@@ -63,7 +63,8 @@ import me.rerere.common.http.jsonArrayOrNull
 import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.common.http.jsonPrimitiveOrNull
 import me.rerere.common.http.sse.newEventSource
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import me.rerere.common.novelai.NovelAIProtocol
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -82,23 +83,65 @@ class ChatCompletionsAPI(
     private val client: OkHttpClient,
     private val keyRoulette: KeyRoulette
 ) : OpenAIImpl {
+    private fun isNovelAIHost(baseUrl: String): Boolean {
+        val host = baseUrl.toHttpUrlOrNull()?.host ?: return false
+        return NovelAIProtocol.isNovelAIOfficialHost(host)
+    }
+
+    private fun resolveChatCompletionsUrl(
+        providerSetting: ProviderSetting.OpenAI,
+        forceNovelAICompat: Boolean,
+    ): String {
+        return if (forceNovelAICompat || isNovelAIHost(providerSetting.baseUrl)) {
+            NovelAIProtocol.resolveTextChatCompletionsUrl(providerSetting.baseUrl)
+        } else {
+            "${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}"
+        }
+    }
+
     override suspend fun generateText(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams,
+    ): TextGenerationResult = generateText(
+        providerSetting = providerSetting,
+        messages = messages,
+        params = params,
+        forceNovelAICompat = false,
+    )
+
+    internal suspend fun generateText(
+        providerSetting: ProviderSetting.OpenAI,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        forceNovelAICompat: Boolean,
     ): TextGenerationResult = withContext(Dispatchers.IO) {
-        val requestBody =
-            buildChatCompletionRequest(
+        val isNovelAI = forceNovelAICompat || isNovelAIHost(providerSetting.baseUrl)
+        if (isNovelAI) {
+            return@withContext generateTextViaStream(
+                providerSetting = providerSetting,
                 messages = messages,
                 params = params,
-                providerSetting = providerSetting
+                forceNovelAICompat = true,
+            )
+        }
+        val requestBody =
+            buildChatCompletionRequestInternal(
+                messages = messages,
+                params = params,
+                providerSetting = providerSetting,
+                stream = false,
+                forceNovelAICompat = false,
             )
 
         val request = Request.Builder()
-            .url("${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}")
+            .url(resolveChatCompletionsUrl(providerSetting, isNovelAI))
             .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
             .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
-            .addHeader("Authorization", "Bearer ${keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString(), params.sessionId)}")
+            .addHeader(
+                "Authorization",
+                "Bearer ${keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString(), params.sessionId)}"
+            )
             .configureReferHeaders(providerSetting.baseUrl)
             .configureSessionHeaders(providerSetting.baseUrl, params.sessionId)
             .build()
@@ -107,10 +150,10 @@ class ChatCompletionsAPI(
 
         val response = client.newCall(request).await()
         if (!response.isSuccessful) {
-            throw Exception("Failed to get response: ${response.code} ${response.body?.string()}")
+            throw Exception("Failed to get response: ${response.code} ${response.body.string()}")
         }
 
-        val bodyStr = response.body?.string() ?: ""
+        val bodyStr = response.body.string()
         val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
 
         // 从 JsonObject 中提取必要的信息
@@ -118,14 +161,22 @@ class ChatCompletionsAPI(
         val model = bodyJson["model"]?.jsonPrimitive?.contentOrNull ?: ""
         val choice = bodyJson["choices"]?.jsonArray?.get(0)?.jsonObject ?: error("choices is null")
 
-        val message = choice["message"]?.jsonObject ?: throw Exception("message is null")
+        val message = choice["message"]?.jsonObjectOrNull
+        val textFallback = choice["text"]?.jsonPrimitiveOrNull?.contentOrNull
         val finishReason = choice["finish_reason"]
             ?.jsonPrimitive
-            ?.content
+            ?.contentOrNull
             ?: "unknown"
         val usage = parseTokenUsage(bodyJson["usage"] as? JsonObject)
 
-        var parsedMessage = parseMessage(message)
+        var parsedMessage = when {
+            message != null -> parseMessage(message)
+            textFallback != null -> UIMessage(
+                role = MessageRole.ASSISTANT,
+                parts = if (textFallback.isNotEmpty()) listOf(UIMessagePart.Text(textFallback)) else emptyList(),
+            )
+            else -> throw Exception("message is null")
+        }
         // 中转站兼容：修复 Gemini reasoning_content 吞掉正文
         if (params.enableProxyFix) {
             parsedMessage = fixProxyGeminiContent(parsedMessage)
@@ -140,23 +191,106 @@ class ChatCompletionsAPI(
         )
     }
 
+    /**
+     * NovelAI `/oa/v1/chat/completions` returns empty `choices[0].text` on `stream=false`;
+     * aggregate the SSE stream instead so non-streaming callers receive the full reply.
+     */
+    private suspend fun generateTextViaStream(
+        providerSetting: ProviderSetting.OpenAI,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        forceNovelAICompat: Boolean,
+    ): TextGenerationResult {
+        val textBuffer = StringBuilder()
+        val reasoningBuffer = StringBuilder()
+        var responseId = ""
+        var responseModel = params.model.modelId
+        var finishReason = "unknown"
+        var usage: TokenUsage? = null
+
+        streamText(
+            providerSetting = providerSetting,
+            messages = messages,
+            params = params,
+            forceNovelAICompat = forceNovelAICompat,
+        ).collect { chunk ->
+            when (chunk) {
+                is StreamChunk.TextDelta -> textBuffer.append(chunk.text)
+                is StreamChunk.ReasoningDelta -> reasoningBuffer.append(chunk.text)
+                is StreamChunk.Usage -> usage = chunk.usage
+                is StreamChunk.Finish -> {
+                    chunk.responseId?.takeIf { it.isNotBlank() }?.let { responseId = it }
+                    chunk.model?.takeIf { it.isNotBlank() }?.let { responseModel = it }
+                    chunk.finishReason?.takeIf { it.isNotBlank() }?.let { finishReason = it }
+                }
+                else -> {}
+            }
+        }
+
+        var parsedMessage = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = buildList {
+                if (reasoningBuffer.isNotEmpty()) {
+                    add(
+                        UIMessagePart.Reasoning(
+                            reasoning = reasoningBuffer.toString(),
+                            createdAt = Clock.System.now(),
+                            finishedAt = Clock.System.now(),
+                        )
+                    )
+                }
+                if (textBuffer.isNotEmpty()) {
+                    add(UIMessagePart.Text(textBuffer.toString()))
+                }
+            },
+        )
+        if (params.enableProxyFix) {
+            parsedMessage = fixProxyGeminiContent(parsedMessage)
+        }
+
+        return TextGenerationResult(
+            id = responseId,
+            model = responseModel,
+            message = parsedMessage,
+            finishReason = finishReason,
+            usage = usage,
+        )
+    }
+
     override suspend fun streamText(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams,
+    ): Flow<StreamChunk> = streamText(
+        providerSetting = providerSetting,
+        messages = messages,
+        params = params,
+        forceNovelAICompat = false,
+    )
+
+    internal fun streamText(
+        providerSetting: ProviderSetting.OpenAI,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        forceNovelAICompat: Boolean,
     ): Flow<StreamChunk> = callbackFlow {
-        val requestBody = buildChatCompletionRequest(
+        val isNovelAI = forceNovelAICompat || isNovelAIHost(providerSetting.baseUrl)
+        val requestBody = buildChatCompletionRequestInternal(
             messages = messages,
             params = params,
             providerSetting = providerSetting,
             stream = true,
+            forceNovelAICompat = isNovelAI,
         )
 
         val request = Request.Builder()
-            .url("${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}")
+            .url(resolveChatCompletionsUrl(providerSetting, isNovelAI))
             .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
             .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
-            .addHeader("Authorization", "Bearer ${keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString(), params.sessionId)}")
+            .addHeader(
+                "Authorization",
+                "Bearer ${keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString(), params.sessionId)}"
+            )
             .addHeader("Content-Type", "application/json")
             .configureReferHeaders(providerSetting.baseUrl)
             .configureSessionHeaders(providerSetting.baseUrl, params.sessionId)
@@ -201,17 +335,32 @@ class ChatCompletionsAPI(
                 println("[onFailure] 发生错误: ${t?.javaClass?.name} ${t?.message} / $response")
 
                 val bodyRaw = response?.body?.stringSafe()
+                    ?: response?.takeIf { !it.isSuccessful }?.let { runCatching { it.body.string() }.getOrNull() }
                 try {
                     if (!bodyRaw.isNullOrBlank()) {
                         val bodyElement = Json.parseToJsonElement(bodyRaw)
                         println(bodyElement)
                         exception = bodyElement.parseErrorDetail()
                         Log.i(TAG, "onFailure: $exception")
+                    } else if (exception == null && response != null && !response.isSuccessful) {
+                        exception = Exception("HTTP ${response.code} ${response.message} (${request.url})".trim())
                     }
                 } catch (e: Throwable) {
                     Log.w(TAG, "onFailure: failed to parse from $bodyRaw")
                     e.printStackTrace()
-                    exception = e
+                    val statusPart = listOfNotNull(
+                        response?.code?.let { "HTTP $it" },
+                        response?.message?.takeIf { it.isNotBlank() },
+                    ).joinToString(" ")
+                    val preview = bodyRaw?.trim()?.take(500).orEmpty()
+                    exception = Exception(
+                        listOfNotNull(
+                            statusPart.takeIf { it.isNotBlank() },
+                            "(${request.url})",
+                            preview.takeIf { it.isNotBlank() },
+                        ).joinToString(": "),
+                        t,
+                    )
                 } finally {
                     close(exception)
                 }
@@ -237,21 +386,43 @@ class ChatCompletionsAPI(
         params: TextGenerationParams,
         providerSetting: ProviderSetting.OpenAI,
         stream: Boolean = false,
+    ): JsonObject = buildChatCompletionRequestInternal(
+        messages = messages,
+        params = params,
+        providerSetting = providerSetting,
+        stream = stream,
+        forceNovelAICompat = false,
+    )
+
+    private fun buildChatCompletionRequestInternal(
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        providerSetting: ProviderSetting.OpenAI,
+        stream: Boolean = false,
+        forceNovelAICompat: Boolean = false,
     ): JsonObject {
-        val host = providerSetting.baseUrl.toHttpUrl().host
+        val host = providerSetting.baseUrl.toHttpUrlOrNull()?.host.orEmpty()
         val isOpenRouter = host == "openrouter.ai"
+        val isNovelAI = forceNovelAICompat || NovelAIProtocol.isNovelAIOfficialHost(host)
         return buildJsonObject {
             put("model", params.model.modelId)
             put(
                 "messages",
-                buildMessages(
-                    messages = messages,
-                    includeHistoryReasoning = providerSetting.includeHistoryReasoning,
-                    includeToolReasoning = params.reasoningLevel.isEnabled,
-                    includeOpenRouterReasoningDetails = isOpenRouter,
-                    supportInputModalities = params.model.inputModalities,
-                    systemPromptInChat = params.systemPromptInChat,
-                )
+                if (isNovelAI) {
+                    buildNovelAIMessages(
+                        messages = messages,
+                        systemPromptInChat = params.systemPromptInChat,
+                    )
+                } else {
+                    buildMessages(
+                        messages = messages,
+                        includeHistoryReasoning = providerSetting.includeHistoryReasoning,
+                        includeToolReasoning = params.reasoningLevel.isEnabled,
+                        includeOpenRouterReasoningDetails = isOpenRouter,
+                        supportInputModalities = params.model.inputModalities,
+                        systemPromptInChat = params.systemPromptInChat,
+                    )
+                }
             )
 
             if (isModelAllowTemperature(params.model)) {
@@ -262,7 +433,7 @@ class ChatCompletionsAPI(
             if (params.maxTokens != null) put("max_tokens", params.maxTokens)
 
             put("stream", stream)
-            if (stream) {
+            if (stream && !isNovelAI) {
                 if (host != "api.mistral.ai") { // mistral 不支持 stream_options
                     put("stream_options", buildJsonObject {
                         put("include_usage", true)
@@ -271,9 +442,9 @@ class ChatCompletionsAPI(
             }
 
             // open router适配
-            if(isOpenRouter) {
+            if (isOpenRouter) {
                 params.sessionId?.let { put("session_id", it) }
-                if(params.model.outputModalities.contains(Modality.IMAGE)) {
+                if (params.model.outputModalities.contains(Modality.IMAGE)) {
                     put("modalities", buildJsonArray {
                         add("image")
                         add("text")
@@ -287,7 +458,17 @@ class ChatCompletionsAPI(
             // 主分支负责"调档位"，这里负责"真正关掉"。
             val explicitlyDisabled = params.disableReasoning &&
                 params.model.abilities.contains(ModelAbility.REASONING)
-            if (explicitlyDisabled) {
+            if (isNovelAI) {
+                if (explicitlyDisabled || params.reasoningLevel == ReasoningLevel.OFF) {
+                    put("enable_thinking", false)
+                } else if (
+                    params.model.abilities.contains(ModelAbility.REASONING) &&
+                    params.reasoningLevel != ReasoningLevel.AUTO &&
+                    params.reasoningLevel.isEnabled
+                ) {
+                    put("enable_thinking", true)
+                }
+            } else if (explicitlyDisabled) {
                 when (host) {
                     "api.deepseek.com" -> {
                         // DeepSeek 官方：thinking.type=disabled 才是真正关闭
@@ -468,7 +649,7 @@ class ChatCompletionsAPI(
                 }
             }
 
-            if (params.model.abilities.contains(ModelAbility.TOOL) && params.tools.isNotEmpty()) {
+            if (!isNovelAI && params.model.abilities.contains(ModelAbility.TOOL) && params.tools.isNotEmpty()) {
                 putJsonArray("tools") {
                     params.tools.forEach { tool ->
                         add(buildJsonObject {
@@ -493,12 +674,55 @@ class ChatCompletionsAPI(
 
     private fun isModelAllowTemperature(model: Model): Boolean {
         val isMoonshotRestricted = ModelRegistry.KIMI_K2_5.match(model.modelId) ||
-                ModelRegistry.KIMI_K2_6.match(model.modelId) ||
-                ModelRegistry.KIMI_K3.match(model.modelId) ||
-                ModelRegistry.KIMI_K3_ALIAS.match(model.modelId)
+            ModelRegistry.KIMI_K2_6.match(model.modelId) ||
+            ModelRegistry.KIMI_K3.match(model.modelId) ||
+            ModelRegistry.KIMI_K3_ALIAS.match(model.modelId)
         return !ModelRegistry.OPENAI_O_MODELS.match(model.modelId) &&
-               !ModelRegistry.GPT_5.match(model.modelId) &&
-               !isMoonshotRestricted
+            !ModelRegistry.GPT_5.match(model.modelId) &&
+            !isMoonshotRestricted
+    }
+
+    private fun buildNovelAIMessages(
+        messages: List<UIMessage>,
+        systemPromptInChat: Boolean = false,
+    ) = buildJsonArray {
+        val filteredMessages = messages.filter { it.isValidToUpload() }
+        var ackInserted = false
+
+        filteredMessages.forEach { message ->
+            val textContent = message.parts
+                .filterIsInstance<UIMessagePart.Text>()
+                .joinToString("\n") { it.text }
+            val hasImage = message.parts.any { it is UIMessagePart.Image }
+            val finalContent = when {
+                textContent.isNotEmpty() -> textContent
+                hasImage -> "[image omitted]"
+                else -> ""
+            }
+            if (finalContent.isEmpty()) return@forEach
+
+            if (message.role == MessageRole.SYSTEM) {
+                add(buildJsonObject {
+                    put("role", if (systemPromptInChat) "user" else "system")
+                    message.name?.takeIf { it.isNotBlank() }?.let { put("name", it) }
+                    put("content", finalContent)
+                })
+                if (systemPromptInChat && !ackInserted) {
+                    ackInserted = true
+                    add(buildJsonObject {
+                        put("role", "assistant")
+                        put("content", "Understood.")
+                    })
+                }
+            } else {
+                val role = if (message.role == MessageRole.ASSISTANT) "assistant" else "user"
+                add(buildJsonObject {
+                    put("role", role)
+                    message.name?.takeIf { it.isNotBlank() }?.let { put("name", it) }
+                    put("content", finalContent)
+                })
+            }
+        }
     }
 
     private fun buildMessages(
@@ -843,8 +1067,12 @@ class ChatCompletionsAPI(
                     if (existing == null) {
                         acc[id] = tc
                     } else {
-                        val existingArgs = existing.jsonObject["function"]?.jsonObject?.get("arguments")?.jsonPrimitive?.contentOrNull.orEmpty()
-                        val newArgs = tc.jsonObject["function"]?.jsonObject?.get("arguments")?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val existingArgs = existing.jsonObject["function"]?.jsonObject?.get(
+                            "arguments"
+                        )?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val newArgs = tc.jsonObject["function"]?.jsonObject?.get(
+                            "arguments"
+                        )?.jsonPrimitive?.contentOrNull.orEmpty()
                         if (newArgs.length > existingArgs.length) acc[id] = tc
                     }
                     acc
@@ -871,7 +1099,9 @@ class ChatCompletionsAPI(
                     val imageObject = image.jsonObjectOrNull ?: return@forEach
                     val type = imageObject["type"]?.jsonPrimitive?.contentOrNull ?: return@forEach
                     if (type != "image_url") return@forEach
-                    val url = imageObject["image_url"]?.jsonObjectOrNull?.get("url")?.jsonPrimitive?.contentOrNull ?: return@forEach
+                    val url =
+                        imageObject["image_url"]?.jsonObjectOrNull?.get("url")?.jsonPrimitive?.contentOrNull
+                            ?: return@forEach
                     require(url.startsWith("data:image")) { "Only data uri is supported" }
                     add(UIMessagePart.Image(url))
                 }
@@ -917,8 +1147,10 @@ class ChatCompletionsAPI(
             // 保留其余 Text part（如 "Response:" 单独成 part 时第二部分是真正文，不能丢）
             val otherTexts = message.parts.filterIsInstance<UIMessagePart.Text>().drop(1)
             return message.copy(
-                parts = listOf(UIMessagePart.Text((listOf(cleanedReasoning) + otherTexts.map { it.text })
-                    .joinToString(""))) +
+                parts = listOf(UIMessagePart.Text(
+                    (listOf(cleanedReasoning) + otherTexts.map { it.text })
+                        .joinToString("")
+                )) +
                     message.parts.filter { it !is UIMessagePart.Text && it !is UIMessagePart.Reasoning }
             )
         }
@@ -940,7 +1172,8 @@ class ChatCompletionsAPI(
             when (type) {
                 "url_citation" -> {
                     UIMessageAnnotation.UrlCitation(
-                        title = element.jsonObject["url_citation"]?.jsonObject?.get("title")?.jsonPrimitive?.contentOrNull
+                        title =
+                        element.jsonObject["url_citation"]?.jsonObject?.get("title")?.jsonPrimitive?.contentOrNull
                             ?: "",
                         url = element.jsonObject["url_citation"]?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
                             ?: "",
@@ -960,7 +1193,8 @@ class ChatCompletionsAPI(
             totalTokens = jsonObject["total_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
             // 各 provider 汇报缓存命中的字段形状不统一，按方言兜底解析（#1576）：
             // OpenAI 嵌套 -> Moonshot 顶层 cached_tokens -> DeepSeek prompt_cache_hit_tokens
-            cachedTokens = jsonObject["prompt_tokens_details"]?.jsonObjectOrNull?.get("cached_tokens")?.jsonPrimitive?.intOrNull
+            cachedTokens =
+            jsonObject["prompt_tokens_details"]?.jsonObjectOrNull?.get("cached_tokens")?.jsonPrimitive?.intOrNull
                 ?: jsonObject["cached_tokens"]?.jsonPrimitive?.intOrNull
                 ?: jsonObject["prompt_cache_hit_tokens"]?.jsonPrimitive?.intOrNull
                 ?: 0

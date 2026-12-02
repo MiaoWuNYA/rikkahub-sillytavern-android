@@ -65,6 +65,7 @@ enum class QuotaQueryMethod {
 /** 是否有额度可查，界面据此决定要不要显示 */
 val ProviderSetting.supportsQuota: Boolean
     get() = when (this) {
+        is ProviderSetting.NovelAI -> apiKey.isNotBlank()
         is ProviderSetting.ApiKey -> quotaQuery.enabled
         is ProviderSetting.Account -> credential != null
     }
