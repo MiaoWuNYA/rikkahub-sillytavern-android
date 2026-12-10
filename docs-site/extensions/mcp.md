@@ -22,6 +22,18 @@ MCP（Model Context Protocol）是连接外部工具与数据源的开放协议�
 桌面端常见的 stdio 本地服务器（npx 启动那类）在安卓上无法直接运行——它们需要以远程形式部署（自己的服务器或云函数），再以 SSE / HTTP 方式接入。
 :::
 
+## 示例：Floo（远程 Streamable HTTP）
+
+[Floo](https://getfloo.com/docs/guides/mcp) 让助手构建并运行生产级 Web 应用：托管、Postgres、登录鉴权、定时任务与文件存储都通过它的远程 MCP 服务器管理，无需在安卓上运行本地进程。按上面的流程添加即可：
+
+1. 进入 **设置 → 酒馆功能 → 扩展管理 → MCP**，新建服务器；
+2. 类型选 **Streamable HTTP**，名称填 `Floo`，URL 填 `https://api.getfloo.com/mcp`；
+3. 鉴权二选一：启用 **OAuth** 并完成授权流程，或添加请求头 `Authorization: Bearer <你的 Floo API 密钥>`（即 `FLOO_KEY`）；
+4. 保存并启用，拉取工具列表确认连接成功；
+5. 到 **助手详情 → MCP** 勾选 Floo，助手即可调用它的工具部署应用、管理数据库等。
+
+Floo 的工具包含部署、写数据库等强操作，建议配合「强制确认所有工具调用」策略使用，并按助手只勾选需要的工具。
+
 ## 使用特性
 
 - **OAuth 授权**：支持 OAuth 流程的服务器可直接授权，回调使用 localhost 规避中转 WAF 403；
