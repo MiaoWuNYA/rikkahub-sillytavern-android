@@ -113,12 +113,23 @@ class SkillManager(
     }
 
     suspend fun deleteSkill(name: String): Boolean = withContext(Dispatchers.IO) {
-        val skillDir = resolveSkillDir(name) ?: return@withContext false
-        // 目录不存在时 deleteRecursively 也返回 true，需提前拦截，避免误清理内置技能的启用状态
-        if (!skillDir.exists()) return@withContext false
+        val skill = findSkill(name)?.takeIf { !it.builtin }
+        // 按技能实际所在的目录删除：在工作区里改过 name 的技能，目录名可能和 frontmatter 不一致
+        val skillDir = skill?.skillDir ?: resolveSkillDir(name) ?: return@withContext false
+        deleteSkillDirAndState(skillDir, name)
+    }
+
+    suspend fun deleteSkill(skill: SkillMetadata): Boolean = withContext(Dispatchers.IO) {
+        if (skill.builtin) return@withContext false
+        deleteSkillDirAndState(skill.skillDir, skill.name)
+    }
+
+    private suspend fun deleteSkillDirAndState(skillDir: File, name: String): Boolean {
+        // 目录不存在时 deleteRecursively 也返回 true，需提前拦截，避免误清理启用状态
+        if (!skillDir.exists()) return false
         val deleted = skillDir.deleteRecursively()
-        // 删除的是覆盖内置技能的同名用户技能时，内置技能会重新生效，保留启用状态
-        if (deleted && listBuiltinSkills().none { it.name == name }) {
+        // 还有同名技能（被覆盖的内置技能或另一个同名用户技能）会继续生效，保留启用状态
+        if (deleted && listSkills().none { it.name == name }) {
             settingsStore.update { settings ->
                 settings.copy(
                     assistants = settings.assistants.map { assistant ->
@@ -131,7 +142,7 @@ class SkillManager(
                 )
             }
         }
-        deleted
+        return deleted
     }
 
     /**

@@ -9,11 +9,19 @@
 |---|---|
 | 本地分支 | `huadeng` |
 | 上游 | `rikkahub/master`（github.com/rikkahub/rikkahub，最上游） |
-| 最近合入 | `rikkahub/master`（2026-10-20 合入 42 提交：用量流水表与统计页、oauth 订阅登录、工具耗时、额度查询、上游库迁移收敛等） |
-| 本次冲突 | 76 个文件，全部人工解决；数据库升到 v33（`Migration_32_33`） |
+| 最近合入 | `rikkahub/master`（2026-11-25 逐项核对：上游 2026-10-21 起的修复已全部在本地，本轮补入 6 项小改动，见「2026-11-26」一节） |
+| 本次冲突 | 无整文件冲突；上游其余待合项均为本地有意放弃的自动压缩、Phone Use、SSH 工作区、i18n 工具重写、PDF/uCrop/BetterText 重构 |
 | 领先提交数 | 约 1930+ |
 | 上游文件被本地修改 | 约 100 个（含重命名） |
 | 本地独有文件 | 约 50 个 |
+
+### 本次（2026-11-26）核对结论与补入项
+
+- **上游 10-21 之后的 `fix` 全部已在本地**：`git cherry` 列出的待合项逐个核对内容后，`openai` 空 role、Markdown 公式 `<`、SAF 导出闪退、返回键弹空导航栈、收藏模型拖动抽搐、TTS 读 HTML、折叠思考链隐藏待审批工具、Claude 思考块签名、Mistral 422、Gemini thoughtSignature、图片 OOM、连接测试重写配置等均已在本地（多为上一轮合并或 nightly 合入时手工带入），**不要再重复 cherry-pick**。
+- **本轮真正补入的**：技能删除改按 `skillDir.name` 定位（`SkillManager.deleteSkill(skill)`）、安全模式「超大设置数据」清理（`SettingsStore.largeStoredFieldsFlow` / `resetStoredField`）、设置页通知权限提示卡片（`ui/components/ui/permission/PermissionCards.kt`）、语音输入录音时保持亮屏、Markdown 导出写入消息时间、可用模型面板手动刷新、`ASK_USER_TOOL_NAME` 共享常量、tokenpony 图标匹配。
+- **本地没有 accompanist-permissions**：权限提示卡用本地 `rememberPermissionState(permissions = setOf(PermissionInfo(...)))` 那套写，别照抄上游的 `PermissionLocalNetwork` / accompanist `PermissionState`。
+- **安全模式改设置字段要经 `SettingsField`**：`Preferences.Key<*>` 星投影不能直接 `preferences[key]`，用 `SettingsField.storedCharCount()` / `reset()` 这类不带类型参数的方法。
+- **本机不设 flavor**：上游 `app/src/github/AndroidManifest.xml`（distribution flavor、忽略电池优化入口）相关改动一律不收。
 
 ### 本次（2026-10-20）合并的固定约定
 

@@ -73,9 +73,9 @@ class SkillsVM(
         }
     }
 
-    fun deleteSkill(name: String) {
+    fun deleteSkill(skill: SkillMetadata) {
         viewModelScope.launch(Dispatchers.IO) {
-            skillManager.deleteSkill(name)
+            skillManager.deleteSkill(skill)
             _skills.value = skillManager.listSkills()
         }
     }

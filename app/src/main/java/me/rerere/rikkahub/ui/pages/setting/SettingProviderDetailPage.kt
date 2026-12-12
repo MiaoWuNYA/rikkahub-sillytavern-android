@@ -61,6 +61,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -104,6 +105,7 @@ import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Delete02
 import me.rerere.hugeicons.stroke.FloppyDisk
 import me.rerere.hugeicons.stroke.Package01
+import me.rerere.hugeicons.stroke.Refresh01
 import me.rerere.hugeicons.stroke.Settings03
 import me.rerere.hugeicons.stroke.Share01
 import me.rerere.hugeicons.stroke.Tick01
@@ -494,16 +496,22 @@ private fun ModelList(
     onUpdateProvider: (ProviderSetting) -> Unit
 ) {
     val providerManager = koinInject<ProviderManager>()
+    // 增删、排序已添加的模型不影响远端列表，去掉 models 再作为 key，避免每次编辑都重新请求
+    val listKey = remember(providerSetting) { providerSetting.copyProvider(models = emptyList()) }
+    var refreshCount by remember { mutableIntStateOf(0) }
+    var refreshing by remember { mutableStateOf(false) }
     val remoteModels by produceState<Result<List<Model>>>(
         Result.failure(IllegalStateException("models not loaded")),
-        providerSetting
+        listKey,
+        refreshCount
     ) {
+        refreshing = true
         value = runCatching {
-            println("loading models...")
-            providerManager.getProviderByType(providerSetting)
-                .listModels(providerSetting)
+            providerManager.getProviderByType(listKey)
+                .listModels(listKey)
                 .sortedBy { it.modelId }
         }.onFailure { it.printStackTrace() }
+        refreshing = false
     }
     val availableModels = remoteModels.getOrNull().orEmpty()
     // 拉不到云端列表时不做比较，免得把本地模型全当失效
@@ -605,6 +613,8 @@ private fun ModelList(
             AddModelButton(
                 models = availableModels,
                 selectedModels = providerSetting.models,
+                loading = refreshing,
+                onRefresh = { refreshCount++ },
                 onAddModel = {
                     onUpdateProvider(providerSetting.addModel(it))
                 },
@@ -821,6 +831,8 @@ private fun AddModelButton(
     models: List<Model>,
     selectedModels: List<Model>,
     expanded: Boolean,
+    loading: Boolean,
+    onRefresh: () -> Unit,
     onAddModel: (Model) -> Unit,
     onRemoveModel: (Model) -> Unit,
     parentProvider: ProviderSetting,
@@ -837,6 +849,8 @@ private fun AddModelButton(
     ) {
         ModelPicker(
             models = models,
+            loading = loading,
+            onRefresh = onRefresh,
             selectedModels = selectedModels,
             onModelSelected = { model ->
                 val inputModalities = ModelRegistry.MODEL_INPUT_MODALITIES.getData(model.modelId)
@@ -982,6 +996,8 @@ private fun AddModelButton(
 private fun ModelPicker(
     models: List<Model>,
     selectedModels: List<Model>,
+    loading: Boolean,
+    onRefresh: () -> Unit,
     onModelSelected: (Model) -> Unit,
     onModelDeselected: (Model) -> Unit,
     onAllModelSelected: (List<Model>) -> Unit,
@@ -1023,8 +1039,16 @@ private fun ModelPicker(
                 ) {
                     Text(
                         text = stringResource(R.string.setting_provider_page_avaliable_models),
-                        style = MaterialTheme.typography.titleMedium
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f)
                     )
+
+                    IconButton(onClick = onRefresh, enabled = !loading) {
+                        Icon(
+                            imageVector = HugeIcons.Refresh01,
+                            contentDescription = stringResource(R.string.setting_memory_refresh),
+                        )
+                    }
 
                     val unselectedCount = filteredModels.count { model ->
                         selectedModels.none { it.modelId == model.modelId }

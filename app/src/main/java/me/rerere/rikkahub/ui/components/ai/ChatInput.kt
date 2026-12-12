@@ -553,7 +553,8 @@ fun ChatInput(
                                 )
                             }
 
-                            if (loading) {
+                            // 录音中熄屏会截断语音输入，两种状态共用一个，避免先结束的清理掉亮屏标记
+                            if (loading || asrState.isRecording) {
                                 KeepScreenOn()
                             }
 
