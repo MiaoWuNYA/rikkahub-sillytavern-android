@@ -34,6 +34,7 @@ val nativeCmakeVersion = nativeToolchainVersion("rikkahub.cmakeVersion")
  * 它与由签名口令推导出的 kdfFactor 必须一致——native 侧按这个值分段异或存放。
  * 不一致说明签名口令变了或 hdguard.c 未同步，此时构建立即失败，
  * 而不是产出一个「装上去才发现解不开插件」的包。
+ * 校验只在 release 构建中执行（见 defaultConfig 内的说明）。
  *
  * 该常量只参与构建期校验，不会写入 APK。
  */
@@ -231,10 +232,20 @@ android {
         // 配合公开的签名证书即可完整复现密钥派生、解开插件载荷。
         // 因子现由 libhdguard.so 在运行时供给（见 app/src/main/cpp/hdguard.c），
         // 上面算出的 kdfFactor 仍用于校验 native 侧数据的一致性，但不进入 APK。
-        check(kdfFactor == HD_GUARD_EXPECTED_FACTOR) {
-            "[华灯] 签名口令推导出的因子与 libhdguard.so 内置值不一致。" +
-                "两者必须相同，否则 APK 无法解密 v2 插件。" +
-                "请重新生成 hdguard.c 中的 BLOB，或检查 local.properties 的签名口令。"
+        //
+        // 校验只在「本次确实要产出 release 包」且配置了签名口令时进行。
+        // debug 包和 fork 自测包本来就拿不到因子：运行时 libhdguard.so 会比对签名证书，
+        // 包名也带 .debug 后缀，v2 插件无论如何都解不开。没有口令是这些构建的正常状态，
+        // 放在配置阶段无条件执行会让 fork 连 assembleDebug 都跑不了。
+        // 改挂到任务图就绪之后：:app 下有 Release 任务才校验，且赶在任何任务执行之前失败。
+        val appTaskPrefix = project.path + ":"
+        gradle.taskGraph.whenReady {
+            val buildsRelease = allTasks.any { it.path.startsWith(appTaskPrefix) && it.name.contains("Release") }
+            check(!buildsRelease || signSecret.isEmpty() || kdfFactor == HD_GUARD_EXPECTED_FACTOR) {
+                "[华灯] 签名口令推导出的因子与 libhdguard.so 内置值不一致。" +
+                    "两者必须相同，否则 APK 无法解密 v2 插件。" +
+                    "请重新生成 hdguard.c 中的 BLOB，或检查 local.properties 的签名口令。"
+            }
         }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
