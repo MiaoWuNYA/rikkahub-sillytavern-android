@@ -615,6 +615,19 @@ object ModelRegistry {
         tokens("qwen", "mt")
     }
 
+    private val NAI_DIFFUSION = defineModel {
+        tokens("nai", "diffusion")
+        output(Modality.IMAGE)
+    }
+
+    private val XIALONG = defineModel {
+        tokens("xialong")
+        input(Modality.TEXT)
+        output(Modality.TEXT)
+        ability(ModelAbility.REASONING)
+        contextLength(28_672)
+    }
+
     private val ALL_MODELS = listOf(
         GPT4O,
         GPT_4_1,
@@ -713,7 +726,9 @@ object ModelRegistry {
         LONGCAT_2,
         MUSE_SPARK,
         MUSE_GLIMMER,
-        QWEN_MT
+        QWEN_MT,
+        NAI_DIFFUSION,
+        XIALONG
     )
 
     val MODEL_INPUT_MODALITIES = ModelData { modelId ->

@@ -25,7 +25,10 @@ import org.junit.Test
  */
 class LocalToolOptionSerializationTest {
 
-    private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+    private val json = Json {
+        encodeDefaults = true
+        ignoreUnknownKeys = true
+    }
 
     /** 全部子类。新增枚举时这里也要加，否则覆盖不到。 */
     private val allOptions: List<LocalToolOption> = listOf(
@@ -52,6 +55,7 @@ class LocalToolOptionSerializationTest {
         LocalToolOption.ChartDisplay,
         LocalToolOption.DiffText,
         LocalToolOption.ShowImage,
+        LocalToolOption.GenerateImage,
         LocalToolOption.CodeCheck,
     )
 
@@ -76,6 +80,7 @@ class LocalToolOptionSerializationTest {
         // 漏 @Serializable 时会退化成 Class.simpleName，这里把两者区分开
         val cases = mapOf(
             LocalToolOption.ShowImage to "show_image",
+            LocalToolOption.GenerateImage to "generate_image",
             LocalToolOption.CodeCheck to "check_code",
             LocalToolOption.ChartDisplay to "chart_display",
             LocalToolOption.DiffText to "diff_text",

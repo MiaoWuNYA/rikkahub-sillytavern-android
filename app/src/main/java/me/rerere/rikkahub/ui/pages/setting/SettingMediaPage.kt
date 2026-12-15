@@ -323,6 +323,7 @@ internal fun AddMediaProviderButton(onAdd: (MediaGenerationProviderSetting) -> U
             { MediaGenerationProviderSetting.MiniMax() },
             { MediaGenerationProviderSetting.OpenRouter() },
             { MediaGenerationProviderSetting.ApiMart() },
+            { MediaGenerationProviderSetting.NovelAI() },
         )
     }
 

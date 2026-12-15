@@ -12,6 +12,7 @@ import me.rerere.mediagen.model.MediaGenerationTask
 import me.rerere.mediagen.provider.providers.aliyun.AliyunMediaGenerationProvider
 import me.rerere.mediagen.provider.providers.apimart.ApiMartMediaGenerationProvider
 import me.rerere.mediagen.provider.providers.minimax.MiniMaxMediaGenerationProvider
+import me.rerere.mediagen.provider.providers.novelai.NovelAIMediaGenerationProvider
 import me.rerere.mediagen.provider.providers.openai.OpenAIMediaGenerationProvider
 import me.rerere.mediagen.provider.providers.openrouter.OpenRouterMediaGenerationProvider
 import me.rerere.mediagen.provider.providers.volcengine.VolcengineMediaGenerationProvider
@@ -28,6 +29,7 @@ class MediaGenerationManager(
     private val miniMax = MiniMaxMediaGenerationProvider(client)
     private val openRouter = OpenRouterMediaGenerationProvider(client)
     private val apiMart = ApiMartMediaGenerationProvider(client)
+    private val novelAI = NovelAIMediaGenerationProvider(client)
 
     suspend fun create(
         setting: MediaGenerationProviderSetting,
@@ -89,6 +91,7 @@ class MediaGenerationManager(
             is MediaGenerationProviderSetting.MiniMax -> miniMax
             is MediaGenerationProviderSetting.OpenRouter -> openRouter
             is MediaGenerationProviderSetting.ApiMart -> apiMart
+            is MediaGenerationProviderSetting.NovelAI -> novelAI
         }
 
     // 厂商适配器尚未实现该模型的 kind 时返回失败，否则返回 null

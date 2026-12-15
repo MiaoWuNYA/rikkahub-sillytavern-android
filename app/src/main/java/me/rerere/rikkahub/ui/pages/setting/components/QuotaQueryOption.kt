@@ -194,6 +194,7 @@ private fun ProviderSetting.ApiKey.defaultQuotaQuery(): QuotaQuery = when (this)
     is ProviderSetting.OpenAI -> ProviderSetting.OpenAI().quotaQuery
     is ProviderSetting.Google -> ProviderSetting.Google().quotaQuery
     is ProviderSetting.Claude -> ProviderSetting.Claude().quotaQuery
+    is ProviderSetting.NovelAI -> ProviderSetting.NovelAI().quotaQuery
 }
 
 // 用示例值代入变量后能解析成 http(s) 地址

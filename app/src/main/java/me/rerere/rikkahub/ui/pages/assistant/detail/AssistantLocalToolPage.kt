@@ -454,6 +454,13 @@ private fun AssistantLocalToolContent(
                 title = R.string.local_tool_show_image_title,
                 description = R.string.local_tool_show_image_desc,
             )
+            // 调用配置好的生图模型生成图片
+            toolItem(
+                option = LocalToolOption.GenerateImage,
+                icon = HugeIcons.Image02,
+                title = R.string.local_tool_generate_image_title,
+                description = R.string.local_tool_generate_image_desc,
+            )
             // 通用文本差异对比
             toolItem(
                 option = LocalToolOption.DiffText,

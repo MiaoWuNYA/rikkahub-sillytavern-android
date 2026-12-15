@@ -84,6 +84,11 @@ fun MediaGenerationProviderSetting.capabilities(kind: MediaKind): MediaGeneratio
             MediaKind.IMAGE -> APIMART_IMAGE
             MediaKind.VIDEO -> APIMART_VIDEO
         }
+
+        is MediaGenerationProviderSetting.NovelAI -> when (kind) {
+            MediaKind.IMAGE -> NOVELAI_IMAGE
+            MediaKind.VIDEO -> null
+        }
     }
 
 // 图像接口不区分图片角色，统一当作参考图
@@ -214,4 +219,15 @@ private val APIMART_VIDEO = MediaGenerationCapabilities(
     framesExcludeReferences = true,
     requiresPrompt = true,
     requiresRemoteInputs = true,
+)
+
+private val NOVELAI_IMAGE = MediaGenerationCapabilities(
+    parameters = setOf(
+        MediaGenerationParameter.COUNT,
+        MediaGenerationParameter.RESOLUTION,
+        MediaGenerationParameter.ASPECT_RATIO,
+        MediaGenerationParameter.SEED,
+    ),
+    imageRoles = emptySet(),
+    requiresPrompt = true,
 )

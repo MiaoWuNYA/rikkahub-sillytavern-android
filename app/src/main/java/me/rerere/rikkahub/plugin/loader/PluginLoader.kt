@@ -3,6 +3,7 @@ package me.rerere.rikkahub.plugin.loader
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
@@ -16,7 +17,6 @@ import me.rerere.rikkahub.plugin.data.PluginDataStore
 import me.rerere.rikkahub.plugin.model.PluginInfo
 import okhttp3.OkHttpClient
 import java.util.concurrent.Executors
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlin.uuid.Uuid
 
 /**
@@ -102,7 +102,10 @@ class PluginLoader(
 
             pluginInfo.manifest.tools.forEach { tool ->
                 if (!sandbox.hasFunction(tool.name)) {
-                    Log.w(TAG, "Tool '${tool.name}' declared in manifest but not found in exports (available: $exportedNames)")
+                    Log.w(
+                        TAG,
+                        "Tool '${tool.name}' declared in manifest but not found in exports (available: $exportedNames)"
+                    )
                 } else {
                     Log.i(TAG, "Tool '${tool.name}' registered successfully")
                 }
@@ -225,6 +228,10 @@ class PluginLoader(
                             apiKey = provider.apiKey
                         }
                         is ProviderSetting.Claude -> {
+                            baseUrl = provider.baseUrl
+                            apiKey = provider.apiKey
+                        }
+                        is ProviderSetting.NovelAI -> {
                             baseUrl = provider.baseUrl
                             apiKey = provider.apiKey
                         }

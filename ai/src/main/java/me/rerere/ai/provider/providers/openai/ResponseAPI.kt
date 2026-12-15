@@ -201,16 +201,32 @@ class ResponseAPI(
                 println("[onFailure] 发生错误: ${t?.javaClass?.name} ${t?.message} / $response")
 
                 val bodyRaw = response?.body?.stringSafe()
+                    ?: response?.takeIf { !it.isSuccessful }?.let { runCatching { it.body.string() }.getOrNull() }
                 try {
                     if (!bodyRaw.isNullOrBlank()) {
                         val bodyElement = Json.parseToJsonElement(bodyRaw)
                         println(bodyElement)
                         exception = bodyElement.parseErrorDetail()
                         Log.i(TAG, "onFailure: $exception")
+                    } else if (exception == null && response != null && !response.isSuccessful) {
+                        exception = Exception("HTTP ${response.code} ${response.message} (${request.url})".trim())
                     }
                 } catch (e: Throwable) {
                     Log.w(TAG, "onFailure: failed to parse from $bodyRaw")
                     e.printStackTrace()
+                    val statusPart = listOfNotNull(
+                        response?.code?.let { "HTTP $it" },
+                        response?.message?.takeIf { it.isNotBlank() },
+                    ).joinToString(" ")
+                    val preview = bodyRaw?.trim()?.take(500).orEmpty()
+                    exception = Exception(
+                        listOfNotNull(
+                            statusPart.takeIf { it.isNotBlank() },
+                            "(${request.url})",
+                            preview.takeIf { it.isNotBlank() },
+                        ).joinToString(": "),
+                        t,
+                    )
                 } finally {
                     close(exception)
                 }
