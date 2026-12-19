@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,13 +50,13 @@ import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.highlight.LocalCodeHighlighter
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.ui.components.nav.BackButton
-import me.rerere.rikkahub.ui.components.richtext.HighlightCodeVisualTransformation
+import me.rerere.rikkahub.ui.components.richtext.CodeTextField
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.ui.theme.JetbrainsMono
-import me.rerere.rikkahub.ui.theme.LocalDarkMode
 import me.rerere.rikkahub.utils.plus
 import me.rerere.search.DoubaoSearchMode
+import me.rerere.search.KimiSearchService
 import me.rerere.search.SearchCommonOptions
 import me.rerere.search.SearchResult
 import me.rerere.search.SearchService
@@ -225,6 +226,9 @@ private fun SearchServiceOptionsEditor(
         }
         is SearchServiceOptions.DeepSeekOptions -> {
             DeepSeekOptions(options) { onUpdateOptions(it) }
+        }
+        is SearchServiceOptions.KimiOptions -> {
+            KimiOptions(options) { onUpdateOptions(it) }
         }
         is SearchServiceOptions.CustomJsOptions -> {
             CustomJsOptions(options) { onUpdateOptions(it) }
@@ -662,6 +666,46 @@ internal fun DeepSeekOptions(
 }
 
 @Composable
+internal fun KimiOptions(
+    options: SearchServiceOptions.KimiOptions,
+    onUpdateOptions: (SearchServiceOptions.KimiOptions) -> Unit
+) {
+    FormItem(
+        label = {
+            Text(stringResource(R.string.search_detail_api_key))
+        }
+    ) {
+        OutlinedTextField(
+            value = options.apiKey,
+            onValueChange = {
+                onUpdateOptions(options.copy(apiKey = it))
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+
+    FormItem(
+        label = {
+            Text(stringResource(R.string.search_detail_api_url))
+        }
+    ) {
+        OutlinedTextField(
+            value = options.baseUrl,
+            onValueChange = {
+                onUpdateOptions(options.copy(baseUrl = it.trim()))
+            },
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = {
+                Text(KimiSearchService.DEFAULT_BASE_URL)
+            },
+            supportingText = {
+                Text("${KimiSearchService.DEFAULT_BASE_URL} / ${KimiSearchService.GLOBAL_BASE_URL}")
+            }
+        )
+    }
+}
+
+@Composable
 internal fun MetasoOptions(
     options: SearchServiceOptions.MetasoOptions,
     onUpdateOptions: (SearchServiceOptions.MetasoOptions) -> Unit
@@ -1008,28 +1052,20 @@ internal fun CustomJsOptions(
         )
     }
 
-    val highlighter = LocalCodeHighlighter.current
-    val darkMode = LocalDarkMode.current
-
     FormItem(
         label = {
             Text(stringResource(R.string.search_detail_search_script))
         }
     ) {
-        OutlinedTextField(
+        CodeTextField(
             value = options.searchScript,
             onValueChange = {
                 onUpdateOptions(options.copy(searchScript = it))
             },
+            language = "javascript",
             modifier = Modifier.fillMaxWidth(),
-            minLines = 8,
-            maxLines = 20,
-            visualTransformation = HighlightCodeVisualTransformation(
-                language = "javascript",
-                highlighter = highlighter,
-                darkMode = darkMode
-            ),
-            textStyle = MaterialTheme.typography.bodySmall.merge(fontFamily = JetbrainsMono),
+            lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 8, maxHeightInLines = 20),
+            textStyle = MaterialTheme.typography.bodySmall,
         )
     }
 
@@ -1041,14 +1077,14 @@ internal fun CustomJsOptions(
             Text(stringResource(R.string.search_detail_scrape_script_desc))
         }
     ) {
-        OutlinedTextField(
+        CodeTextField(
             value = options.scrapeScript,
             onValueChange = {
                 onUpdateOptions(options.copy(scrapeScript = it))
             },
+            language = "javascript",
             modifier = Modifier.fillMaxWidth(),
-            minLines = 4,
-            maxLines = 20,
+            lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 4, maxHeightInLines = 20),
             placeholder = {
                 Text(
                     text = SearchServiceOptions.CustomJsOptions.DEFAULT_SCRAPE_SCRIPT.trimIndent(),
@@ -1056,12 +1092,7 @@ internal fun CustomJsOptions(
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                 )
             },
-            visualTransformation = HighlightCodeVisualTransformation(
-                language = "javascript",
-                highlighter = highlighter,
-                darkMode = darkMode
-            ),
-            textStyle = MaterialTheme.typography.bodySmall.merge(fontFamily = JetbrainsMono),
+            textStyle = MaterialTheme.typography.bodySmall,
         )
     }
 }

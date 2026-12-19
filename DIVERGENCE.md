@@ -9,11 +9,20 @@
 |---|---|
 | 本地分支 | `huadeng` |
 | 上游 | `rikkahub/master`（github.com/rikkahub/rikkahub，最上游） |
-| 最近合入 | `rikkahub/master`（2026-11-25 逐项核对：上游 2026-10-21 起的修复已全部在本地，本轮补入 6 项小改动，见「2026-11-26」一节） |
-| 本次冲突 | 无整文件冲突；上游其余待合项均为本地有意放弃的自动压缩、Phone Use、SSH 工作区、i18n 工具重写、PDF/uCrop/BetterText 重构 |
+| 最近合入 | `rikkahub/master`（2026-12-18 3.4.0，收下修复/模型兼容/小特性，见「2026-12-19」一节；自动压缩、IM 首页、自研悬浮窗等大改不收） |
+| 本次冲突 | 按 `git cherry-pick` 三分自动/手工合并，手工解了 Gemini xhigh、logcat、surrogate、代码输入框、强制 HTTP/1.1、Kimi 搜索 6 处 |
 | 领先提交数 | 约 1930+ |
 | 上游文件被本地修改 | 约 100 个（含重命名） |
 | 本地独有文件 | 约 50 个 |
+
+### 本次（2026-12-19）合入 3.3.2~3.4.0 的结论
+
+- **收下的**：Codex 客户端版本 0.177.4（拉新模型必需）、Gemini 3/4 xhigh 推理、强制 HTTP/1.1（网络设置）、Google 模型列表缺 `supportedGenerationMethods` 崩溃、落单代理字符坏会话（`SurrogateUtils` + `ConversationRepository.decodeNodeMessages`）、发布版不再把响应内容写 logcat（`logResponseContent`）、大段 Custom JS 编辑卡死（`CodeTextField`，长内容不高亮）、导入大段系统提示词闪退、助手详情页选择手柄 inset、音量键翻页、Web 端 LaTeX 开关、翻译目标语言英文名、图片长边 8000px、`conversation_search` 按助手过滤、Inkling 误认百灵图标、OpenAI Realtime 听写收尾、Kimi 搜索、Shell description 参数、MIMO 余额、happywan 视频模型/图标。
+- **不收的**：自动压缩全套、IM 模式首页（#2432，42 文件 3200 行）、自研悬浮窗替换 FloatingX、按会话持久化输入草稿、思考链文本样式、泰语翻译、用量详情底部 Sheet、发送后滚动方式、移除电量占位符、内置赞助商（钠API/Sean AI/砂糖酒馆/小力孩，本地推荐列表自管）、导出图片字体。
+- **本地高亮模块与上游不同**：上游用 `me.rerere.bettertext.highlight.*`，本地是 `me.rerere.highlight.*`，且没有 `MAX_HIGHLIGHTED_LENGTH`（在 `CodeTextField.kt` 里自带 `8_000` 常量）。
+- **本地 `SearchServiceOptions` 没有 `FACTORIES` map**（那次 APK 瘦身没跟），Kimi 提交里的 `FACTORIES` 段要丢掉，只留 `TYPES` 和 `KimiOptions`。
+- **本地没有 `Context.readBooleanPreference`**，加在 `ui/hooks/SharedPreferences.kt`；`FORCE_HTTP1_PREFERENCE` 在 `di/DataSourceModule.kt`。
+- **`ai` 模块 `OpenAIProvider` 仍有两处 `Log.i`**（生图回退），`3adeba476` 删掉的 `android.util.Log` import 必须补回，否则编译失败。
 
 ### 本次（2026-11-26）核对结论与补入项
 

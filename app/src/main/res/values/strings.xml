@@ -3841,4 +3841,6 @@
   <string name="setting_provider_page_test_image_only_hint">Image-only provider: testing account subscription &amp; model list without generating a billable image.</string>
   <string name="local_tool_generate_image_title">Generate Image</string>
   <string name="local_tool_generate_image_desc">Let the assistant generate images with your configured image generation model (e.g. NovelAI)</string>
+  <string name="setting_page_preferences_network_force_http1">Force HTTP/1.1</string>
+  <string name="setting_page_preferences_network_force_http1_desc">Try enabling this if long conversations fail with \"stream was reset\" behind some proxies. Takes effect after restarting the app.</string>
 </resources>
