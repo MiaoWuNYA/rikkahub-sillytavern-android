@@ -41,7 +41,6 @@ import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.OffsetMapping
@@ -518,34 +517,5 @@ private fun buildCodePreviewHtml(code: String, language: String): String {
         """<!DOCTYPE html><html><body style="margin:0;display:flex;justify-content:center;align-items:center;min-height:100vh;">$code</body></html>"""
     } else {
         code
-    }
-}
-
-class HighlightCodeVisualTransformation(
-    val language: String,
-    val highlighter: CodeHighlighter,
-    val darkMode: Boolean
-) : VisualTransformation {
-    override fun filter(text: AnnotatedString): TransformedText {
-        val annotatedString = try {
-            val colorPalette = if (darkMode) AtomOneDarkPalette else AtomOneLightPalette
-            if (text.text.isEmpty()) {
-                AnnotatedString("")
-            } else {
-                val tokens = highlighter.highlight(text.text, language)
-                buildAnnotatedString {
-                    tokens.forEach { token ->
-                        buildHighlightText(token, colorPalette)
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            AnnotatedString(text.text)
-        }
-
-        return TransformedText(
-            text = annotatedString,
-            offsetMapping = OffsetMapping.Identity
-        )
     }
 }

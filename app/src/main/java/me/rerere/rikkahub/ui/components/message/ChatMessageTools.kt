@@ -96,6 +96,7 @@ import me.rerere.hugeicons.stroke.Tools
 import me.rerere.hugeicons.stroke.VolumeHigh
 import me.rerere.hugeicons.stroke.Zap
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.tools.local.ASK_USER_TOOL_NAME
 import me.rerere.rikkahub.data.event.AppEvent
 import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.model.Assistant
@@ -132,7 +133,7 @@ private object ToolNames {
     const val GET_TIME_INFO = "get_time_info"
     const val CLIPBOARD = "clipboard_tool"
     const val TTS = "text_to_speech"
-    const val ASK_USER = "ask_user"
+    const val ASK_USER = ASK_USER_TOOL_NAME
     const val USE_SKILL = "use_skill"
     const val FILE_WRITE = "file_write"
     const val FILE_READ = "file_read"

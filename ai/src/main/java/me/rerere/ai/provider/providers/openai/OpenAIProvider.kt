@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -13,7 +14,6 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -40,6 +40,7 @@ import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.mergeCustomHeaders
 import me.rerere.ai.util.toHeaders
 import me.rerere.common.http.await
+import me.rerere.common.novelai.NovelAIProtocol
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -62,11 +63,21 @@ class OpenAIProvider(
     private val chatCompletionsAPI = ChatCompletionsAPI(client = client, keyRoulette = keyRoulette)
     private val responseAPI = ResponseAPI(client = client, keyRoulette = keyRoulette)
 
+    private fun isNovelAIHost(baseUrl: String): Boolean {
+        val host = baseUrl.toHttpUrlOrNull()?.host ?: return false
+        return NovelAIProtocol.isNovelAIOfficialHost(host)
+    }
+
     override suspend fun listModels(providerSetting: ProviderSetting.OpenAI): List<Model> =
         withContext(Dispatchers.IO) {
             val key = keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
+            val modelsUrl = if (isNovelAIHost(providerSetting.baseUrl)) {
+                NovelAIProtocol.resolveTextModelsUrl(providerSetting.baseUrl)
+            } else {
+                "${providerSetting.baseUrl}/models"
+            }
             val request = Request.Builder()
-                .url("${providerSetting.baseUrl}/models")
+                .url(modelsUrl)
                 .headers(providerSetting.mergeCustomHeaders())
                 .addHeader("Authorization", "Bearer $key")
                 .get()
@@ -101,7 +112,7 @@ class OpenAIProvider(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams
-    ): Flow<StreamChunk> = if (providerSetting.useResponseApi) {
+    ): Flow<StreamChunk> = if (providerSetting.useResponseApi && !isNovelAIHost(providerSetting.baseUrl)) {
         responseAPI.streamText(
             providerSetting = providerSetting,
             messages = messages,
@@ -119,7 +130,7 @@ class OpenAIProvider(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams
-    ): TextGenerationResult = if (providerSetting.useResponseApi) {
+    ): TextGenerationResult = if (providerSetting.useResponseApi && !isNovelAIHost(providerSetting.baseUrl)) {
         responseAPI.generateText(
             providerSetting = providerSetting,
             messages = messages,
@@ -353,7 +364,7 @@ class OpenAIProvider(
             }.mergeCustomBody(params.customBody)
         )
 
-        Log.i(TAG, "generateImageViaChat: $requestBody")
+        logRequestBody(TAG, "generateImageViaChat") { requestBody.toString() }
 
         val request = Request.Builder()
             .url("${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}")
@@ -410,7 +421,7 @@ class OpenAIProvider(
             }.mergeCustomBody(params.customBody)
         )
 
-        Log.i(TAG, "generateImageViaChat(edit): ${params.images.size} reference image(s)")
+        logRequestBody(TAG, "generateImageViaChat(edit)") { "${params.images.size} reference image(s)" }
 
         val request = Request.Builder()
             .url("${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}")
@@ -440,8 +451,6 @@ class OpenAIProvider(
         }
         return urls.map { downloadImageAsBase64(it) }
     }
-
-
 
     @OptIn(ExperimentalEncodingApi::class)
     private suspend fun editImageWithInputReferences(

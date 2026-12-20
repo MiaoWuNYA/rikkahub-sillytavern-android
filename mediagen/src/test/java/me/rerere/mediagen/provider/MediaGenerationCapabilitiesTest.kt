@@ -5,7 +5,10 @@ import me.rerere.mediagen.model.MediaGenerationRequest
 import me.rerere.mediagen.model.MediaKind
 import me.rerere.mediagen.provider.providers.aliyun.AliyunImageGeneration
 import me.rerere.mediagen.provider.providers.aliyun.AliyunVideoGeneration
+import me.rerere.mediagen.provider.providers.apimart.ApiMartImageGeneration
+import me.rerere.mediagen.provider.providers.apimart.ApiMartVideoGeneration
 import me.rerere.mediagen.provider.providers.minimax.MiniMaxMediaGenerationProvider
+import me.rerere.mediagen.provider.providers.novelai.NovelAIMediaGenerationProvider
 import me.rerere.mediagen.provider.providers.openai.OpenAIMediaGenerationProvider
 import me.rerere.mediagen.provider.providers.openrouter.OpenRouterImageGeneration
 import me.rerere.mediagen.provider.providers.openrouter.OpenRouterVideoGeneration
@@ -27,6 +30,8 @@ class MediaGenerationCapabilitiesTest {
         MediaGenerationProviderSetting.Volcengine(),
         MediaGenerationProviderSetting.MiniMax(),
         MediaGenerationProviderSetting.OpenRouter(),
+        MediaGenerationProviderSetting.ApiMart(),
+        MediaGenerationProviderSetting.NovelAI(),
     )
 
     // 各适配器组装请求体的入口，不支持的公共字段会在这里被拒绝
@@ -53,6 +58,14 @@ class MediaGenerationCapabilitiesTest {
                 MediaKind.IMAGE -> OpenRouterImageGeneration(client).buildBody(model, request)
                 MediaKind.VIDEO -> OpenRouterVideoGeneration(client).buildCreateBody(model, request)
             }
+
+            is MediaGenerationProviderSetting.ApiMart -> when (kind) {
+                MediaKind.IMAGE -> ApiMartImageGeneration(client).buildBody(model, request)
+                MediaKind.VIDEO -> ApiMartVideoGeneration(client).buildCreateBody(model, request)
+            }
+
+            is MediaGenerationProviderSetting.NovelAI ->
+                NovelAIMediaGenerationProvider(client).buildBody(setting, model, request)
         }
     }
 

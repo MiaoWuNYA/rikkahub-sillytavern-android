@@ -9,11 +9,28 @@
 |---|---|
 | 本地分支 | `huadeng` |
 | 上游 | `rikkahub/master`（github.com/rikkahub/rikkahub，最上游） |
-| 最近合入 | `rikkahub/master`（2026-10-20 合入 42 提交：用量流水表与统计页、oauth 订阅登录、工具耗时、额度查询、上游库迁移收敛等） |
-| 本次冲突 | 76 个文件，全部人工解决；数据库升到 v33（`Migration_32_33`） |
+| 最近合入 | `rikkahub/master`（2026-12-18 3.4.0，收下修复/模型兼容/小特性，见「2026-12-19」一节；自动压缩、IM 首页、自研悬浮窗等大改不收） |
+| 本次冲突 | 按 `git cherry-pick` 三分自动/手工合并，手工解了 Gemini xhigh、logcat、surrogate、代码输入框、强制 HTTP/1.1、Kimi 搜索 6 处 |
 | 领先提交数 | 约 1930+ |
 | 上游文件被本地修改 | 约 100 个（含重命名） |
 | 本地独有文件 | 约 50 个 |
+
+### 本次（2026-12-19）合入 3.3.2~3.4.0 的结论
+
+- **收下的**：Codex 客户端版本 0.177.4（拉新模型必需）、Gemini 3/4 xhigh 推理、强制 HTTP/1.1（网络设置）、Google 模型列表缺 `supportedGenerationMethods` 崩溃、落单代理字符坏会话（`SurrogateUtils` + `ConversationRepository.decodeNodeMessages`）、发布版不再把响应内容写 logcat（`logResponseContent`）、大段 Custom JS 编辑卡死（`CodeTextField`，长内容不高亮）、导入大段系统提示词闪退、助手详情页选择手柄 inset、音量键翻页、Web 端 LaTeX 开关、翻译目标语言英文名、图片长边 8000px、`conversation_search` 按助手过滤、Inkling 误认百灵图标、OpenAI Realtime 听写收尾、Kimi 搜索、Shell description 参数、MIMO 余额、happywan 视频模型/图标。
+- **不收的**：自动压缩全套、IM 模式首页（#2432，42 文件 3200 行）、自研悬浮窗替换 FloatingX、按会话持久化输入草稿、思考链文本样式、泰语翻译、用量详情底部 Sheet、发送后滚动方式、移除电量占位符、内置赞助商（钠API/Sean AI/砂糖酒馆/小力孩，本地推荐列表自管）、导出图片字体。
+- **本地高亮模块与上游不同**：上游用 `me.rerere.bettertext.highlight.*`，本地是 `me.rerere.highlight.*`，且没有 `MAX_HIGHLIGHTED_LENGTH`（在 `CodeTextField.kt` 里自带 `8_000` 常量）。
+- **本地 `SearchServiceOptions` 没有 `FACTORIES` map**（那次 APK 瘦身没跟），Kimi 提交里的 `FACTORIES` 段要丢掉，只留 `TYPES` 和 `KimiOptions`。
+- **本地没有 `Context.readBooleanPreference`**，加在 `ui/hooks/SharedPreferences.kt`；`FORCE_HTTP1_PREFERENCE` 在 `di/DataSourceModule.kt`。
+- **`ai` 模块 `OpenAIProvider` 仍有两处 `Log.i`**（生图回退），`3adeba476` 删掉的 `android.util.Log` import 必须补回，否则编译失败。
+
+### 本次（2026-11-26）核对结论与补入项
+
+- **上游 10-21 之后的 `fix` 全部已在本地**：`git cherry` 列出的待合项逐个核对内容后，`openai` 空 role、Markdown 公式 `<`、SAF 导出闪退、返回键弹空导航栈、收藏模型拖动抽搐、TTS 读 HTML、折叠思考链隐藏待审批工具、Claude 思考块签名、Mistral 422、Gemini thoughtSignature、图片 OOM、连接测试重写配置等均已在本地（多为上一轮合并或 nightly 合入时手工带入），**不要再重复 cherry-pick**。
+- **本轮真正补入的**：技能删除改按 `skillDir.name` 定位（`SkillManager.deleteSkill(skill)`）、安全模式「超大设置数据」清理（`SettingsStore.largeStoredFieldsFlow` / `resetStoredField`）、设置页通知权限提示卡片（`ui/components/ui/permission/PermissionCards.kt`）、语音输入录音时保持亮屏、Markdown 导出写入消息时间、可用模型面板手动刷新、`ASK_USER_TOOL_NAME` 共享常量、tokenpony 图标匹配。
+- **本地没有 accompanist-permissions**：权限提示卡用本地 `rememberPermissionState(permissions = setOf(PermissionInfo(...)))` 那套写，别照抄上游的 `PermissionLocalNetwork` / accompanist `PermissionState`。
+- **安全模式改设置字段要经 `SettingsField`**：`Preferences.Key<*>` 星投影不能直接 `preferences[key]`，用 `SettingsField.storedCharCount()` / `reset()` 这类不带类型参数的方法。
+- **本机不设 flavor**：上游 `app/src/github/AndroidManifest.xml`（distribution flavor、忽略电池优化入口）相关改动一律不收。
 
 ### 本次（2026-10-20）合并的固定约定
 

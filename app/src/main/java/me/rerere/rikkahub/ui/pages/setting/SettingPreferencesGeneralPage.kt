@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.roundToInt
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.di.FORCE_HTTP1_PREFERENCE
 import me.rerere.rikkahub.data.datastore.BackgroundEffectType
 import me.rerere.rikkahub.data.datastore.DisplaySetting
 import me.rerere.rikkahub.ui.components.nav.BackButton
@@ -108,6 +109,7 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
 @Composable
 internal fun SettingPreferencesGeneralContent(vm: SettingVM, contentPadding: PaddingValues) {
     val settings by vm.settings.collectAsStateWithLifecycle()
+    var forceHttp1 by rememberSharedPreferenceBoolean(FORCE_HTTP1_PREFERENCE, false)
     var displaySetting by remember(settings) { mutableStateOf(settings.displaySetting) }
     var ttsPlaybackSpeed by remember(settings.defaultTTSPlaybackSpeed) {
         mutableFloatStateOf(settings.defaultTTSPlaybackSpeed)
@@ -485,6 +487,12 @@ internal fun SettingPreferencesGeneralContent(vm: SettingVM, contentPadding: Pad
                 CardGroup(
                     title = { Text(stringResource(R.string.setting_page_preferences_network)) },
                 ) {
+                    switchItem(
+                        checked = forceHttp1,
+                        onCheckedChange = { forceHttp1 = it },
+                        supportingContent = { Text(stringResource(R.string.setting_page_preferences_network_force_http1_desc)) },
+                        headlineContent = { Text(stringResource(R.string.setting_page_preferences_network_force_http1)) },
+                    )
                     switchItem(
                         checked = settings.networkSetting.enableAutoRetry,
                         onCheckedChange = { enabled ->

@@ -53,6 +53,7 @@ import me.rerere.workspace.ProotShellRunner
 import me.rerere.workspace.WorkspaceBindMount
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.logging.HttpLoggingInterceptor
 import org.koin.dsl.module
 import retrofit2.Retrofit
@@ -60,6 +61,10 @@ import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import me.rerere.rikkahub.ui.hooks.readBooleanPreference
+
+// 强制 HTTP/1.1 开关：OkHttpClient 启动时构建，协议只能此刻决定，改完要重启
+const val FORCE_HTTP1_PREFERENCE = "network_force_http1"
 
 val dataSourceModule = module {
     single {
@@ -328,6 +333,11 @@ val dataSourceModule = module {
             .followSslRedirects(true)
             .followRedirects(true)
             .retryOnConnectionFailure(true)
+            .apply {
+                if (get<Context>().readBooleanPreference(FORCE_HTTP1_PREFERENCE, false)) {
+                    protocols(listOf(Protocol.HTTP_1_1))
+                }
+            }
             .addInterceptor { chain ->
                 val networkSetting = settingsStore.settingsFlow.value.networkSetting
                 val currentProxySetting = Triple(

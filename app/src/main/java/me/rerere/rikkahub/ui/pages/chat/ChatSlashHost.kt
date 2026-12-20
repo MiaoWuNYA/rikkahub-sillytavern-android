@@ -1638,6 +1638,7 @@ internal fun buildChatSlashHost(
                             is me.rerere.ai.provider.ProviderSetting.OpenAI -> targetProvider.baseUrl
                             is me.rerere.ai.provider.ProviderSetting.Google -> targetProvider.baseUrl
                             is me.rerere.ai.provider.ProviderSetting.Claude -> targetProvider.baseUrl
+                            is me.rerere.ai.provider.ProviderSetting.NovelAI -> targetProvider.baseUrl
                             is me.rerere.ai.provider.ProviderSetting.Account -> ""
                         }
                     } else {
@@ -1650,6 +1651,7 @@ internal fun buildChatSlashHost(
                                             is me.rerere.ai.provider.ProviderSetting.OpenAI -> p.copy(baseUrl = normalizedUrl)
                                             is me.rerere.ai.provider.ProviderSetting.Google -> p.copy(baseUrl = normalizedUrl)
                                             is me.rerere.ai.provider.ProviderSetting.Claude -> p.copy(baseUrl = normalizedUrl)
+                                            is me.rerere.ai.provider.ProviderSetting.NovelAI -> p.copy(baseUrl = normalizedUrl)
                                             is me.rerere.ai.provider.ProviderSetting.Account -> p
                                         }
                                     } else p
@@ -1692,7 +1694,7 @@ internal fun buildChatSlashHost(
                 // ---- 7. 正则补充命令与标签命令 ----
                 "regex-state", "regex-preset" -> {
                     val q = unnamed.trim()
-                    val hit = (s.regexGroups.flatMap { it.regexes } + assistant.regexes).firstOrNull {
+                    val hit = (s.globalRegexes + assistant.effectiveRegexes).firstOrNull {
                         it.id.toString() == q || it.name.equals(q, ignoreCase = true)
                     }
                     hit?.enabled?.toString() ?: "true"

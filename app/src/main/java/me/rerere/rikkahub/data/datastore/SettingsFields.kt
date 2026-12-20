@@ -36,6 +36,12 @@ internal class SettingsField<T, P : Any>(
 ) {
     fun changed(old: Settings, new: Settings): Boolean = property.get(old) != property.get(new)
 
+    /** 字段在盘上的原始字符串长度，非字符串字段返回 null。 */
+    fun storedCharCount(preferences: Preferences): Int? = (preferences[key] as? String)?.length
+
+    /** 把这个字段恢复成 key 不存在时的取值。 */
+    fun reset(settings: Settings): Settings = settings.set(property.get(MISSING_KEY_DEFAULTS))
+
     /** key 不存在时保留 [settings] 里原有的值；解不出来也只丢这一个字段，不能让整份设置读不出来。 */
     fun read(preferences: Preferences, settings: Settings): Settings {
         val stored = preferences[key] ?: return settings

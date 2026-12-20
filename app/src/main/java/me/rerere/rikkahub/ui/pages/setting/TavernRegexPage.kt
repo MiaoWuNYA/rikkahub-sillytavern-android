@@ -95,10 +95,10 @@ fun TavernRegexPage(vm: SettingVM = koinViewModel()) {
     var renameText by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<RegexGroup?>(null) }
 
-    // 「自定义」文件夹始终存在，作为手动新建/导入脚本的默认落点
+    // 首次进入时补一个可编辑的默认文件夹，用户手动删掉后不再回填
     LaunchedEffect(Unit) {
         vm.updateSettings { current ->
-            if (current.regexGroups.any { it.source == RegexGroupSource.CUSTOM }) {
+            if (current.regexGroups.isNotEmpty() && current.regexGroups.any { it.source == RegexGroupSource.CUSTOM }) {
                 current
             } else {
                 current.copy(
@@ -233,7 +233,6 @@ fun TavernRegexPage(vm: SettingVM = koinViewModel()) {
 
             items(settings.regexGroups, key = { it.id }) { group ->
                 val collapsed = group.id in collapsedGroups
-                val isCustom = group.source == RegexGroupSource.CUSTOM
                 CardGroup(modifier = Modifier.padding(horizontal = 8.dp)) {
                     item(
                         onClick = {
@@ -253,17 +252,14 @@ fun TavernRegexPage(vm: SettingVM = koinViewModel()) {
                         },
                         trailingContent = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (group.regexes.isNotEmpty()) {
-                                    Switch(
-                                        checked = group.regexes.all { it.enabled },
-                                        onCheckedChange = { enabled ->
-                                            updateGroupRegexes(
-                                                group.id,
-                                                group.regexes.map { it.copy(enabled = enabled) },
-                                            )
-                                        },
-                                    )
-                                }
+                                Switch(
+                                    checked = group.enabled,
+                                    onCheckedChange = { enabled ->
+                                        updateGroups { groups ->
+                                            groups.map { if (it.id == group.id) it.copy(enabled = enabled) else it }
+                                        }
+                                    },
+                                )
                                 ItemActionMenu(
                                     actions = buildList {
                                         add(
@@ -275,15 +271,13 @@ fun TavernRegexPage(vm: SettingVM = koinViewModel()) {
                                                 renameText = group.name
                                             },
                                         )
-                                        if (!isCustom) {
-                                            add(
-                                                ItemAction(
-                                                    text = stringResource(R.string.tavern_regex_folder_delete),
-                                                    icon = HugeIcons.Delete01,
-                                                    destructive = true,
-                                                ) { deleteTarget = group },
-                                            )
-                                        }
+                                        add(
+                                            ItemAction(
+                                                text = stringResource(R.string.tavern_regex_folder_delete),
+                                                icon = HugeIcons.Delete01,
+                                                destructive = true,
+                                            ) { deleteTarget = group },
+                                        )
                                     },
                                 )
                                 Icon(
@@ -364,17 +358,22 @@ fun TavernRegexPage(vm: SettingVM = koinViewModel()) {
                         },
                         trailingContent = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (card.regexes.isNotEmpty()) {
-                                    Switch(
-                                        checked = card.regexes.all { it.enabled },
-                                        onCheckedChange = { enabled ->
-                                            applyRegexes(
-                                                card.id,
-                                                card.regexes.map { it.copy(enabled = enabled) },
+                                Switch(
+                                    checked = card.regexesEnabled,
+                                    onCheckedChange = { enabled ->
+                                        vm.updateSettings { current ->
+                                            current.copy(
+                                                assistants = current.assistants.map { card2 ->
+                                                    if (card2.id == card.id) {
+                                                        card2.copy(regexesEnabled = enabled)
+                                                    } else {
+                                                        card2
+                                                    }
+                                                },
                                             )
-                                        },
-                                    )
-                                }
+                                        }
+                                    },
+                                )
                                 Icon(
                                     imageVector = HugeIcons.ArrowDown01,
                                     contentDescription = null,

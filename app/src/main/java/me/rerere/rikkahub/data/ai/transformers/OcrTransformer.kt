@@ -121,7 +121,7 @@ object OcrTransformer : InputMessageTransformer, KoinComponent {
             ?.takeIf { it.isNotBlank() }
             ?: "[An image was sent, but no vision model is configured. " +
                 "Set one in Settings -> Model -> OCR model to let the assistant read images.]"
-        Log.i(TAG, "performOcr: $content")
+        Log.i(TAG, "performOcr: ${content.length} chars")
         val ocrResult = """
             <image_file_ocr>
                $content

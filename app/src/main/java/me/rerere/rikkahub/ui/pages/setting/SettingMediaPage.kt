@@ -322,6 +322,8 @@ internal fun AddMediaProviderButton(onAdd: (MediaGenerationProviderSetting) -> U
             { MediaGenerationProviderSetting.Volcengine() },
             { MediaGenerationProviderSetting.MiniMax() },
             { MediaGenerationProviderSetting.OpenRouter() },
+            { MediaGenerationProviderSetting.ApiMart() },
+            { MediaGenerationProviderSetting.NovelAI() },
         )
     }
 

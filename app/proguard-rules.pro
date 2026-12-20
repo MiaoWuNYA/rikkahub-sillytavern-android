@@ -125,6 +125,11 @@
 -keep class me.rerere.rikkahub.data.ai.tools.LocalToolOption { *; }
 -keep class me.rerere.rikkahub.data.ai.tools.LocalToolOption$* { *; }
 
+# NovelAI 协议 DTO 与多态供应商配置子类
+-keep class me.rerere.common.novelai.** { *; }
+-keep class me.rerere.ai.provider.ProviderSetting$NovelAI { *; }
+-keep class me.rerere.mediagen.provider.MediaGenerationProviderSetting$NovelAI { *; }
+
 # kotlinx.serialization 自身的 Companion 与 serializer 工厂
 -keepclasseswithmembers class kotlinx.serialization.** {
     *** Companion;

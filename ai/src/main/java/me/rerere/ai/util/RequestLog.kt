@@ -12,3 +12,8 @@ import me.rerere.ai.BuildConfig
 internal inline fun logRequestBody(tag: String, name: String, body: () -> String) {
     if (BuildConfig.DEBUG) Log.i(tag, "$name: ${body()}")
 }
+
+/** 会带出对话内容的日志（流式事件、完整响应体）只在调试构建里打印。 */
+internal inline fun logResponseContent(tag: String, message: () -> String) {
+    if (BuildConfig.DEBUG) Log.d(tag, message())
+}

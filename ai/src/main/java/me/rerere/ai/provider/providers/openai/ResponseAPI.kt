@@ -56,6 +56,7 @@ import me.rerere.ai.util.configureSessionHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
 import me.rerere.ai.util.logRequestBody
+import me.rerere.ai.util.logResponseContent
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.mergeCustomHeaders
 import me.rerere.ai.util.parseErrorDetail
@@ -142,7 +143,7 @@ class ResponseAPI(
             }
 
             val bodyStr = response.body.string()
-            Log.i(TAG, "generateText: $bodyStr")
+            logResponseContent(TAG) { "generateText: $bodyStr" }
             val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
             parseResponseOutput(bodyJson)
         }
@@ -184,7 +185,7 @@ class ResponseAPI(
                 type: String?,
                 data: String
             ) {
-                Log.d(TAG, "onEvent: $id/$type $data")
+                logResponseContent(TAG) { "onEvent: $id/$type $data" }
                 try {
                     val result = decoder.accept(SseEvent(id = id, event = type, data = data))
                     sendChunks(result.chunks)
@@ -201,16 +202,32 @@ class ResponseAPI(
                 println("[onFailure] 发生错误: ${t?.javaClass?.name} ${t?.message} / $response")
 
                 val bodyRaw = response?.body?.stringSafe()
+                    ?: response?.takeIf { !it.isSuccessful }?.let { runCatching { it.body.string() }.getOrNull() }
                 try {
                     if (!bodyRaw.isNullOrBlank()) {
                         val bodyElement = Json.parseToJsonElement(bodyRaw)
-                        println(bodyElement)
+                        logResponseContent(TAG) { "onFailure: $bodyElement" }
                         exception = bodyElement.parseErrorDetail()
                         Log.i(TAG, "onFailure: $exception")
+                    } else if (exception == null && response != null && !response.isSuccessful) {
+                        exception = Exception("HTTP ${response.code} ${response.message} (${request.url})".trim())
                     }
                 } catch (e: Throwable) {
                     Log.w(TAG, "onFailure: failed to parse from $bodyRaw")
                     e.printStackTrace()
+                    val statusPart = listOfNotNull(
+                        response?.code?.let { "HTTP $it" },
+                        response?.message?.takeIf { it.isNotBlank() },
+                    ).joinToString(" ")
+                    val preview = bodyRaw?.trim()?.take(500).orEmpty()
+                    exception = Exception(
+                        listOfNotNull(
+                            statusPart.takeIf { it.isNotBlank() },
+                            "(${request.url})",
+                            preview.takeIf { it.isNotBlank() },
+                        ).joinToString(": "),
+                        t,
+                    )
                 } finally {
                     close(exception)
                 }
@@ -617,7 +634,6 @@ class ResponseAPI(
     }
 
     internal fun parseResponseOutput(jsonObject: JsonObject): TextGenerationResult {
-        println(jsonObject)
         val outputs = jsonObject["output"]?.jsonArray ?: error("output not found")
         val parts = arrayListOf<UIMessagePart>()
 

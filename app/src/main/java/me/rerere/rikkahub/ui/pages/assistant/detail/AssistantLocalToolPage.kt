@@ -5,6 +5,7 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -220,11 +221,12 @@ private fun AssistantLocalToolContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .padding(innerPadding)
+            .consumeWindowInsets(innerPadding)
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp)
-            .padding(innerPadding)
-            .padding(bottom = 16.dp)
-            .imePadding(),
+            .padding(bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         CardGroup {
@@ -453,6 +455,13 @@ private fun AssistantLocalToolContent(
                 icon = HugeIcons.Image02,
                 title = R.string.local_tool_show_image_title,
                 description = R.string.local_tool_show_image_desc,
+            )
+            // 调用配置好的生图模型生成图片
+            toolItem(
+                option = LocalToolOption.GenerateImage,
+                icon = HugeIcons.Image02,
+                title = R.string.local_tool_generate_image_title,
+                description = R.string.local_tool_generate_image_desc,
             )
             // 通用文本差异对比
             toolItem(

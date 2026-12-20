@@ -11,6 +11,8 @@ import me.rerere.hugeicons.stroke.ArrowRight01
 import me.rerere.hugeicons.stroke.Add01
 import me.rerere.hugeicons.stroke.Book01
 import me.rerere.hugeicons.stroke.Cancel01
+import me.rerere.hugeicons.stroke.CancelCircle
+import me.rerere.hugeicons.stroke.CheckmarkCircle02
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.FileImport
 import me.rerere.hugeicons.stroke.Link01
@@ -344,6 +346,14 @@ private fun ModeInjectionTab(
             leadingContent = {
                 IconButton(onClick = { importer.importFromFile() }) {
                     Icon(HugeIcons.FileImport, null)
+                }
+                if (currentModeInjections.isNotEmpty()) {
+                    IconButton(onClick = { onUpdate(currentModeInjections.map { it.copy(enabled = true) }) }) {
+                        Icon(HugeIcons.CheckmarkCircle02, stringResource(R.string.prompt_page_enable_all))
+                    }
+                    IconButton(onClick = { onUpdate(currentModeInjections.map { it.copy(enabled = false) }) }) {
+                        Icon(HugeIcons.CancelCircle, stringResource(R.string.prompt_page_disable_all))
+                    }
                 }
             },
         ) {
@@ -757,7 +767,13 @@ private fun LorebookTab(
                     val groups = if (existing != null) {
                         settings.regexGroups.map { if (it.id == existing.id) it.copy(regexes = regexes) else it }
                     } else {
-                        settings.regexGroups + RegexGroup(name = name, source = RegexGroupSource.PRESET, regexes = regexes)
+                        // 导入的预设默认总开关关闭，确认后再开
+                        settings.regexGroups + RegexGroup(
+                            name = name,
+                            source = RegexGroupSource.PRESET,
+                            enabled = false,
+                            regexes = regexes,
+                        )
                     }
                     onSettingsUpdate { it.copy(regexGroups = groups) }
                 }
@@ -1513,9 +1529,32 @@ internal fun LorebookEditSheet(
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
 
-            if (pendingEntry == null && activeBatch == null && !selecting) Box(Modifier.fillMaxWidth()) {
-                TextButton(onClick = { menuExpanded = true }, enabled = pendingEntry == null && activeBatch == null && !selecting && !savingBatch && !copyBusy) {
+            if (pendingEntry == null && activeBatch == null && !selecting) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { menuExpanded = true }, enabled = !savingBatch && !copyBusy) {
                     Text("批量管理条目")
+                }
+                Spacer(Modifier.weight(1f))
+                if (book.entries.isNotEmpty()) {
+                    IconButton(
+                        onClick = { onEdit(book.copy(entries = book.entries.map { it.copy(enabled = true) })) },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            HugeIcons.CheckmarkCircle02,
+                            stringResource(R.string.prompt_page_enable_all_entries),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = { onEdit(book.copy(entries = book.entries.map { it.copy(enabled = false) })) },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            HugeIcons.CancelCircle,
+                            stringResource(R.string.prompt_page_disable_all_entries),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                     DropdownMenuItem(text = { Text("批量设置") }, onClick = { menuExpanded = false; selectionMode = LorebookBatchMode.SETTINGS; selecting = true })

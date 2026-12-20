@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -127,11 +128,12 @@ internal fun AssistantBasicContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .padding(innerPadding)
+            .consumeWindowInsets(innerPadding)
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp)
-            .padding(innerPadding)
-            .padding(bottom = 16.dp)
-            .imePadding(),
+            .padding(bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Box(
@@ -220,6 +222,9 @@ internal fun AssistantBasicContent(
                         when (it) {
                             me.rerere.rikkahub.data.model.FrontendCardMode.COMPAT ->
                                 stringResource(R.string.huadeng_frontend_card_mode_compat)
+
+                            me.rerere.rikkahub.data.model.FrontendCardMode.CONVERSATION ->
+                                stringResource(R.string.huadeng_frontend_card_mode_conversation)
 
                             me.rerere.rikkahub.data.model.FrontendCardMode.NATIVE ->
                                 stringResource(R.string.huadeng_frontend_card_mode_native)
