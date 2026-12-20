@@ -89,6 +89,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -148,7 +149,6 @@ import me.rerere.rikkahub.ui.hooks.useEditState
 import me.rerere.rikkahub.ui.hooks.writeBooleanPreference
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.plus
-import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.ui.components.FormItem
 import me.rerere.ui.components.RikkaConfirmDialog
 import me.rerere.ui.components.Select
@@ -1208,23 +1208,25 @@ private fun LorebookTab(
 
     if (editState.isEditing) {
         editState.currentState?.let { state ->
-            LorebookEditSheet(
-                book = state,
-                onDismiss = { editState.dismiss() },
-                onConfirm = { editState.confirm() },
-                onSave = ::saveLorebook,
-                persistedBook = currentLorebooks.firstOrNull { it.id == state.id },
-                onCommitBatch = onCommitBatch,
-                copyTask = pendingCopy,
-                copyBusy = copyBusy,
-                onStageCopy = { entries ->
-                    copyState.stage(state.id, entries)
-                    editState.dismiss()
-                },
-                onRemoveCopyEntry = copyState::remove,
-                onCancelCopy = copyState::cancel,
-                onEdit = { editState.currentState = it }
-            )
+            key(state.id) {
+                LorebookEditSheet(
+                    book = state,
+                    onDismiss = { editState.dismiss() },
+                    onConfirm = { editState.confirm() },
+                    onSave = ::saveLorebook,
+                    persistedBook = currentLorebooks.firstOrNull { it.id == state.id },
+                    onCommitBatch = onCommitBatch,
+                    copyTask = pendingCopy,
+                    copyBusy = copyBusy,
+                    onStageCopy = { entries ->
+                        copyState.stage(state.id, entries)
+                        editState.dismiss()
+                    },
+                    onRemoveCopyEntry = copyState::remove,
+                    onCancelCopy = copyState::cancel,
+                    onEdit = { editState.currentState = it }
+                )
+            }
         }
     }
 }
@@ -1363,32 +1365,25 @@ internal fun LorebookEditSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
-    var pendingEntryJson by rememberSaveable(book.id.toString()) { mutableStateOf<String?>(null) }
-    val pendingEntry = remember(pendingEntryJson) {
-        pendingEntryJson?.let {
-            JsonInstant.decodeFromString<PromptInjection.RegexInjection>(it)
-        }
-    }
-    var selecting by rememberSaveable(book.id.toString()) { mutableStateOf(false) }
-    var selectionMode by rememberSaveable(book.id.toString()) { mutableStateOf(LorebookBatchMode.MOVE.name) }
+    // The parent draft lives in remember. Never restore a partial editing session from a Bundle.
+    var pendingEntry by remember(book.id) { mutableStateOf<PromptInjection.RegexInjection?>(null) }
+    var selecting by remember(book.id) { mutableStateOf(false) }
+    var selectionMode by remember(book.id) { mutableStateOf(LorebookBatchMode.MOVE) }
     var showGroupManagement by remember { mutableStateOf(false) }
     var showCategoryManagement by remember { mutableStateOf(false) }
     var groupMoveConfirmation by remember { mutableStateOf<LorebookBatchRequest?>(null) }
     var showBulkSettings by remember { mutableStateOf(false) }
     var deleteConfirmation by remember { mutableStateOf<LorebookBatchRequest?>(null) }
     var copyConfirmation by remember { mutableStateOf<LorebookBatchRequest?>(null) }
-    var selectedStrings by rememberSaveable(book.id.toString()) { mutableStateOf(emptyList<String>()) }
-    var movingStrings by rememberSaveable(book.id.toString()) { mutableStateOf(emptyList<String>()) }
+    var selectedIds by remember(book.id) { mutableStateOf(emptySet<Uuid>()) }
+    var movingIds by remember(book.id) { mutableStateOf(emptySet<Uuid>()) }
     var batchToken by remember { mutableStateOf(Uuid.random()) }
     var menuExpanded by remember { mutableStateOf(false) }
     var savingBatch by remember { mutableStateOf(false) }
     var batchError by remember { mutableStateOf<String?>(null) }
-    var baselineJson by rememberSaveable(book.id.toString()) {
-        mutableStateOf(persistedBook?.let { JsonInstant.encodeToString(it) })
-    }
-    val baseline = remember(baselineJson) { baselineJson?.let { JsonInstant.decodeFromString<Lorebook>(it) } }
-    val selectedIds = selectedStrings.map { Uuid.parse(it) }.toSet()
-    val movingIds = movingStrings.map { Uuid.parse(it) }.toSet()
+    // Draft changes replace immutable values. Keep the original expected value across external
+    // updates so a concurrent write cannot silently become the new baseline.
+    var baseline by remember(book.id) { mutableStateOf(persistedBook) }
     val moving = movingIds.takeIf { it.isNotEmpty() }?.let {
         LorebookBatchPreview(batchToken, LorebookBatchMode.MOVE, orderedLorebookSelection(book.entries, it))
     }
@@ -1396,13 +1391,13 @@ internal fun LorebookEditSheet(
     val canCopyHere = copyTask == null || copyTask.sourceBookId != book.id
     LaunchedEffect(copyTask?.id) { copyConfirmation = null; batchError = null }
     LaunchedEffect(persistedBook, book) {
-        if (persistedBook == book) baselineJson = JsonInstant.encodeToString(book)
+        if (persistedBook == book) baseline = book
     }
     fun cancelBatch() {
         if (!savingBatch) {
             selecting = false
-            selectedStrings = emptyList()
-            movingStrings = emptyList()
+            selectedIds = emptySet()
+            movingIds = emptySet()
             batchError = null
         }
     }
@@ -1414,15 +1409,15 @@ internal fun LorebookEditSheet(
             try {
                 val saved = onCommitBatch(request)
                 onEdit(saved)
-                baselineJson = JsonInstant.encodeToString(saved)
+                baseline = saved
                 val action = request.action
                 if (action is LorebookBatchAction.Move) {
-                    movingStrings = movingStrings.filterNot { Uuid.parse(it) in action.ids }
+                    movingIds = movingIds - action.ids
                     selecting = false
-                    selectedStrings = emptyList()
+                    selectedIds = emptySet()
                 }
                 if (action is LorebookBatchAction.Delete || action is LorebookBatchAction.Settings) {
-                    selectedStrings = emptyList()
+                    selectedIds = emptySet()
                     selecting = false
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -1451,7 +1446,7 @@ internal fun LorebookEditSheet(
         if (index >= 0) {
             onEdit(book.withLorebookEntries(book.entries.toMutableList().apply { set(index, if (edited.group.isNotBlank()) edited.copy(categoryId = null) else edited) }))
         } else {
-            pendingEntryJson = JsonInstant.encodeToString(edited)
+            pendingEntry = edited
         }
     }
     val groupEditState = useEditState<Pair<String, List<PromptInjection.RegexInjection>>> { pair ->
@@ -1523,35 +1518,35 @@ internal fun LorebookEditSheet(
                     Text("批量管理条目")
                 }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                    DropdownMenuItem(text = { Text("批量设置") }, onClick = { menuExpanded = false; selectionMode = LorebookBatchMode.SETTINGS.name; selecting = true })
-                    DropdownMenuItem(text = { Text("删除条目") }, onClick = { menuExpanded = false; selectionMode = LorebookBatchMode.DELETE.name; selecting = true })
-                    DropdownMenuItem(text = { Text("移动到本书其他位置") }, onClick = { menuExpanded = false; selectionMode = LorebookBatchMode.MOVE.name; selecting = true })
+                    DropdownMenuItem(text = { Text("批量设置") }, onClick = { menuExpanded = false; selectionMode = LorebookBatchMode.SETTINGS; selecting = true })
+                    DropdownMenuItem(text = { Text("删除条目") }, onClick = { menuExpanded = false; selectionMode = LorebookBatchMode.DELETE; selecting = true })
+                    DropdownMenuItem(text = { Text("移动到本书其他位置") }, onClick = { menuExpanded = false; selectionMode = LorebookBatchMode.MOVE; selecting = true })
                     DropdownMenuItem(
                         text = { Text("复制到其他世界书") },
                         enabled = persistedBook != null && onStageCopy != null,
-                        onClick = { menuExpanded = false; selectionMode = LorebookBatchMode.COPY.name; selecting = true },
+                        onClick = { menuExpanded = false; selectionMode = LorebookBatchMode.COPY; selecting = true },
                         trailingIcon = { if (persistedBook == null) Text("请先保存本书", style = MaterialTheme.typography.labelSmall) },
                     )
                 }
             }
             if (selecting) LorebookSelectionControls(
-                book.entries, selectedIds, LorebookBatchMode.valueOf(selectionMode),
-                onSelect = { selectedStrings = it.map(Uuid::toString) },
+                book.entries, selectedIds, selectionMode,
+                onSelect = { selectedIds = it },
                 onDone = {
                     val ordered = orderedLorebookSelection(book.orderedEntries(), selectedIds)
                     try {
-                        if (selectionMode == LorebookBatchMode.SETTINGS.name) {
+                        if (selectionMode == LorebookBatchMode.SETTINGS) {
                             showBulkSettings = true
                             return@LorebookSelectionControls
-                        } else if (selectionMode == LorebookBatchMode.DELETE.name) {
+                        } else if (selectionMode == LorebookBatchMode.DELETE) {
                             deleteConfirmation = LorebookBatchRequest(book, baseline, LorebookBatchAction.Delete(ordered.map { it.id }.toSet()))
                             return@LorebookSelectionControls
-                        } else if (selectionMode == LorebookBatchMode.COPY.name) checkNotNull(onStageCopy).invoke(ordered)
+                        } else if (selectionMode == LorebookBatchMode.COPY) checkNotNull(onStageCopy).invoke(ordered)
                         else {
-                            movingStrings = ordered.map { it.id.toString() }
+                            movingIds = ordered.map { it.id }.toSet()
                             batchToken = Uuid.random()
                         }
-                        selectedStrings = emptyList()
+                        selectedIds = emptySet()
                         selecting = false
                     } catch (failure: Exception) {
                         batchError = failure.message ?: "暂存失败，请重试"
@@ -1576,18 +1571,18 @@ internal fun LorebookEditSheet(
                 selectedIds = if (selecting) selectedIds else null,
                 onSelectEntry = { id ->
                     // Multiple taps can arrive before recomposition; read the live selection.
-                    val latestIds = selectedStrings.map { Uuid.parse(it) }.toSet()
+                    val latestIds = selectedIds
                     val entry = book.entries.firstOrNull { it.id == id }
                     if (!savingBatch && !copyBusy && entry != null) {
-                        selectedStrings = (if (id in latestIds) latestIds - id else latestIds + id).map(Uuid::toString)
+                        selectedIds = if (id in latestIds) latestIds - id else latestIds + id
                     }
                 },
                 onRemoveBatchEntry = { id ->
                     if (!savingBatch && !copyBusy) {
                         if (copyTask != null) onRemoveCopyEntry(id)
                         else {
-                            movingStrings = movingStrings - id.toString()
-                            if (movingStrings.isEmpty()) batchError = null
+                            movingIds = movingIds - id
+                            if (movingIds.isEmpty()) batchError = null
                         }
                     }
                 },
@@ -1599,10 +1594,10 @@ internal fun LorebookEditSheet(
                     if (canCopyHere) "长按整组手柄选择落点；复制前会确认分组与位置"
                     else "这是来源世界书，请返回列表选择另一份；暂存选择会保留"
                 } else null,
-                onUpdatePending = { pendingEntryJson = JsonInstant.encodeToString(it) },
+                onUpdatePending = { pendingEntry = it },
                 onCancelPending = {
                     if (copyTask != null) { onCancelCopy(); batchError = null }
-                    else if (moving != null) cancelBatch() else pendingEntryJson = null
+                    else if (moving != null) cancelBatch() else pendingEntry = null
                 },
                 onInsertPending = { placement ->
                     pendingEntry?.let { pending ->
@@ -1611,7 +1606,7 @@ internal fun LorebookEditSheet(
                             val inserted = book.withPlacedEntries(entries, setOf(pending.id), placement)
                             onEdit(inserted)
                             if (placement?.targetId == null) onSave(inserted)
-                            pendingEntryJson = null
+                            pendingEntry = null
                         }
                     }
                 },

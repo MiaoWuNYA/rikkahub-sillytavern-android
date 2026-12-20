@@ -31,7 +31,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -88,9 +87,9 @@ internal fun LorebookEntryList(
     onAddCategoryEntry: (Uuid?) -> Unit = {},
 ) {
     fun updateBook(value: Lorebook) { if (onGroupsChange != null) onGroupsChange(value) else onEntriesChange(value.entries) }
-    var collapsed by rememberSaveable(book.id.toString()) { mutableStateOf(false) }
-    var expandedExclusive by rememberSaveable(book.id.toString()) { mutableStateOf(emptyList<String>()) }
-    var expandedGroups by rememberSaveable(book.id.toString()) { mutableStateOf(emptyList<String>()) }
+    var collapsed by remember(book.id) { mutableStateOf(false) }
+    var expandedExclusive by remember(book.id) { mutableStateOf(emptyList<String>()) }
+    var expandedGroups by remember(book.id) { mutableStateOf(emptyList<String>()) }
     var deletingEntry by remember(book.id) { mutableStateOf<Uuid?>(null) }
     val movingIds = if (batch?.mode == LorebookBatchMode.MOVE) batch.entries.map { it.id }.toSet() else emptySet()
     val visibleEntries = book.orderedEntries().filterNot { it.id in movingIds }
@@ -100,10 +99,10 @@ internal fun LorebookEntryList(
     var listBounds by remember { mutableStateOf<LorebookDragBounds?>(null) }
     val currentGroup by rememberUpdatedState(if (pendingEntry?.group?.isNotBlank() == true) "exclusive:${pendingEntry.group}" else pendingEntry?.categoryId?.toString().orEmpty())
     val currentVisible by rememberUpdatedState(visibleEntries)
-    var targetGroup by rememberSaveable(book.id.toString(), pendingEntry?.id?.toString(), batch?.id?.toString()) {
+    var targetGroup by remember(book.id, pendingEntry?.id, batch?.id) {
         mutableStateOf(if (pendingEntry?.group?.isNotBlank() == true) pendingEntry.group else pendingEntry?.categoryId?.toString().orEmpty())
     }
-    var targetIsCategory by rememberSaveable(book.id.toString(), pendingEntry?.id?.toString(), batch?.id?.toString()) { mutableStateOf(pendingEntry?.group.isNullOrBlank()) }
+    var targetIsCategory by remember(book.id, pendingEntry?.id, batch?.id) { mutableStateOf(pendingEntry?.group.isNullOrBlank()) }
     LaunchedEffect(pendingEntry?.id, pendingEntry?.group, pendingEntry?.categoryId) { if (pendingEntry != null) { targetIsCategory = pendingEntry.group.isBlank(); targetGroup = if (targetIsCategory) pendingEntry.categoryId?.toString().orEmpty() else pendingEntry.group } }
     fun revealDestination(placement: LorebookEntryPlacement) {
         placement.group?.let { group -> if (placement.categoryTarget) expandedGroups = (expandedGroups + group).distinct() else expandedExclusive = (expandedExclusive + group).distinct() }

@@ -20,7 +20,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -139,7 +138,7 @@ internal fun LorebookSelectionControls(
 ) {
     val actual = orderedLorebookSelection(entries, selected)
     val source = book ?: me.rerere.rikkahub.data.model.Lorebook(entries = entries, entryGroups = groups)
-    var scopeKey by rememberSaveable(book?.id?.toString()) { mutableStateOf("ordinary:") }
+    var scopeKey by remember(book?.id) { mutableStateOf("ordinary:") }
     val selectionScope = when {
         scopeKey == "all:" -> LorebookSelectionScope.All
         scopeKey.startsWith("exclusive:") -> LorebookSelectionScope.Exclusive(scopeKey.removePrefix("exclusive:"))
