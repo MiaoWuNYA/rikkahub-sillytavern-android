@@ -495,7 +495,7 @@ internal fun transformMessages(
     outletSink?.invoke(collectOutlets(outputInjections))
 
     // 按位置分组。官方构建提示词时按 order 降序遍历 + unshift（world-info.js sortFn + WIBeforeEntries.unshift），
-    // 默认顺序 = priority 升序；有分类/rootOrder 的普通条目已在各自输出块中按界面顺序排列。
+    // 按 priority 升序，仅同书、同输出块、同优先级的普通条目按编辑器顺序打破平局。
     val byPosition = outputInjections.groupBy { it.position }
 
     // 应用注入（尾部相对位置按锚点消息冻结，见 applyInjections 注释）

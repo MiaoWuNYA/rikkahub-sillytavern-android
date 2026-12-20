@@ -28,8 +28,9 @@ internal fun orderOrdinaryLorebookOutput(
     return result
 }
 
-/** Match the existing message builder; different destinations must never exchange entries. */
+/** Editor order breaks ties only within the same priority and message destination. */
 private data class LorebookOutputBlock(
+    val priority: Int,
     val position: InjectionPosition,
     val depth: Int?,
     val role: MessageRole?,
@@ -41,6 +42,7 @@ private fun outputBlock(entry: PromptInjection): LorebookOutputBlock {
         entry.position == InjectionPosition.AFTER_SYSTEM_PROMPT
     val outlet = entry.position == InjectionPosition.OUTLET
     return LorebookOutputBlock(
+        priority = entry.priority,
         position = entry.position,
         depth = entry.injectDepth.takeIf { entry.position == InjectionPosition.AT_DEPTH },
         role = entry.role.takeUnless { inlineSystem || outlet },

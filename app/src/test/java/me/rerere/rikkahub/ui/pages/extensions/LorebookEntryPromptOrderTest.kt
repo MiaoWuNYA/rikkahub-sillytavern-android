@@ -92,10 +92,10 @@ class LorebookEntryPromptOrderTest {
         } }) }
         assertEquals(expected.filterNot { it == "0" || it == "m" }, labels(prompt(reload(book))))
     }
-    @Test fun finalOrdinaryOrderDoesNotOverwritePrioritiesOrOtherSettings() {
+    @Test fun distinctPrioritiesControlOutputWithoutChangingSettings() {
         val book = fixture().let { b -> b.copy(entries = b.entries.mapIndexed { i, e -> e.copy(priority = (i * 37) % 101, probability = 43, groupWeight = i + 1) }) }
         val before = JsonInstant.encodeToString(book)
-        assertEquals(expected, labels(prompt(book)))
+        assertEquals(book.entries.sortedBy { it.priority }.map { it.name }, labels(prompt(book)))
         assertEquals(before, JsonInstant.encodeToString(book))
     }
     @Test fun legacyBookWithoutOrganizationKeepsOriginalPriorityOrder() {
