@@ -57,7 +57,7 @@
   </tr>
   <tr>
     <td><a href="https://www.apophiscode.com/r/rikkahub">ApophisCode</a></td>
-    <td>本项目的 AI 能力由 ApophisCode 种子计划赞助，提供低价稳定的主流大模型 API 接入</td>
+    <td>感谢 ApophisCode 种子计划对开源项目提供 AI 支持。ApophisCode 提供低价稳定的主流大模型 API 接入。</td>
   </tr>
 </table>
 
