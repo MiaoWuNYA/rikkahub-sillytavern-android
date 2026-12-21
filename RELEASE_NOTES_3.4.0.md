@@ -46,17 +46,9 @@
 
 华灯不会对上下文进行自动压缩，可放心使用。
 
-感谢供应商[砂糖酒馆](https://ai.ota1245.top/) 对本软件的完善和更新支持，砂糖酒馆致力于提供稳定的 RP 模型！
-
 ## 💖 赞助商
 
-| 图标 | 赞助商 | 说明 | 链接 |
-|:---:|---|---|---|
-| <img src="https://raw.githubusercontent.com/MiaoWuNYA/rikkahub-sillytavern-android/huadeng/docs/sponsors/shatang.png" width="56" height="56" alt="砂糖酒馆"/> | [**砂糖酒馆**](https://ai.ota1245.top/) | 致力于提供稳定的 RP 模型，对本软件的完善和更新提供支持 | [点击前往 →](https://ai.ota1245.top/) |
-| <img src="https://raw.githubusercontent.com/MiaoWuNYA/rikkahub-sillytavern-android/huadeng/docs/sponsors/apophiscode.png" width="56" height="56" alt="ApophisCode"/> | [**ApophisCode**](https://www.apophiscode.com/r/rikkahub) | 本项目的 AI 能力由 ApophisCode 种子计划赞助，提供低价稳定的主流大模型 API 接入 | [点击前往 →](https://www.apophiscode.com/r/rikkahub) |
-
-感谢 ApophisCode 种子计划对开源项目提供 AI 支持。ApophisCode 提供低价稳定的主流大模型 API 接入。
-
----
-
-💬 加群交流：[Rikkahub·华灯 QQ 交流群（群号 1129035651）](http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=XXbZtPG3SrT0QoGtn-19_rChhGgfCzh7&authKey=ww4WCnqfe%2BoKe68oaNW897iGbxMivTPwcfCoYhUYeHN40Bv2QGmyx8hco7Cxw6mO&noverify=0&group_code=1129035651) —— 反馈问题更快回复，高速下载、免费公益模型
+| 赞助商 | 说明 |
+|---|---|
+| [砂糖酒馆](https://ai.ota1245.top/) | 致力于提供稳定的 RP 模型，对本软件的完善和更新提供支持 |
+| [ApophisCode](https://www.apophiscode.com/r/rikkahub) | 本项目的 AI 能力由 ApophisCode 种子计划赞助，提供低价稳定的主流大模型 API 接入 |
