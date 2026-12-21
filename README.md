@@ -44,9 +44,9 @@
 
 | Icon | Sponsor | Description | Link |
 |:---:|---|---|---|
-| <img src="docs/sponsors/shatang.png" width="56" height="56" alt="砂糖酒馆"/> | **砂糖酒馆** | Provides stable RP models and supports the ongoing improvement of this app | [ai.ota1245.top](https://ai.ota1245.top/) |
-| <img src="docs/sponsors/apophiscode.png" width="56" height="56" alt="ApophisCode"/> | **ApophisCode** | This project's AI capability is sponsored by the ApophisCode Seed Program, offering low-cost, stable access to mainstream LLM APIs | [apophiscode.com/r/rikkahub](https://www.apophiscode.com/r/rikkahub) |
-| 💬 | **Rikkahub·华灯 QQ Group** | Group ID 1129035651: faster replies, fast downloads and free community models | [Join](http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=XXbZtPG3SrT0QoGtn-19_rChhGgfCzh7&authKey=ww4WCnqfe%2BoKe68oaNW897iGbxMivTPwcfCoYhUYeHN40Bv2QGmyx8hco7Cxw6mO&noverify=0&group_code=1129035651) |
+| <img src="docs/sponsors/shatang.png" width="56" height="56" alt="砂糖酒馆"/> | [**砂糖酒馆**](https://ai.ota1245.top/) | Provides stable RP models and supports the ongoing improvement of this app | [Visit →](https://ai.ota1245.top/) |
+| <img src="docs/sponsors/apophiscode.png" width="56" height="56" alt="ApophisCode"/> | [**ApophisCode**](https://www.apophiscode.com/r/rikkahub) | This project's AI capability is sponsored by the ApophisCode Seed Program, offering low-cost, stable access to mainstream LLM APIs | [Visit →](https://www.apophiscode.com/r/rikkahub) |
+| 💬 | [**Rikkahub·华灯 QQ Group**](http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=XXbZtPG3SrT0QoGtn-19_rChhGgfCzh7&authKey=ww4WCnqfe%2BoKe68oaNW897iGbxMivTPwcfCoYhUYeHN40Bv2QGmyx8hco7Cxw6mO&noverify=0&group_code=1129035651) | Group ID 1129035651: faster replies, fast downloads and free community models | [Join →](http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=XXbZtPG3SrT0QoGtn-19_rChhGgfCzh7&authKey=ww4WCnqfe%2BoKe68oaNW897iGbxMivTPwcfCoYhUYeHN40Bv2QGmyx8hco7Cxw6mO&noverify=0&group_code=1129035651) |
 
 ---
 
@@ -54,24 +54,24 @@
 
 | Icon | Feature | Link |
 |:---:|---|---|
-| ⚡ | Prompt prefix cache optimization | [docs/FEATURES_EN.md](docs/FEATURES_EN.md#cache) |
-| 🧠 | Memory & long conversations | [docs/FEATURES_EN.md](docs/FEATURES_EN.md#memory) |
-| 🧿 | Jev decisioning | [docs/FEATURES_EN.md](docs/FEATURES_EN.md#jev) |
-| 🧩 | Plugin system | [docs/FEATURES_EN.md](docs/FEATURES_EN.md#plugins) |
-| 🍺 | SillyTavern compatibility | [docs/TAVERN_EN.md](docs/TAVERN_EN.md#tavern) |
-| 🗼 | Proxy-station compatibility & anti-empty-reply | [docs/FEATURES_EN.md](docs/FEATURES_EN.md#proxy) |
-| 🔊 | Doubao voice | [docs/FEATURES_EN.md](docs/FEATURES_EN.md#voice) |
-| 📱 | On-device augmentation | [docs/FEATURES_EN.md](docs/FEATURES_EN.md#phone) |
-| 🎨 | Appearance & themes | [docs/FEATURES_EN.md](docs/FEATURES_EN.md#appearance) |
-| 🛠 | Skills & tools | [docs/FEATURES_EN.md](docs/FEATURES_EN.md#tools) |
-| 💞 | Companionship | [docs/FEATURES_EN.md](docs/FEATURES_EN.md#companionship) |
-| 🏮 | HuaDeng Settings | [docs/SETTINGS_EN.md](docs/SETTINGS_EN.md#settings) |
-| 🛡 | Privacy & stability | [docs/SETTINGS_EN.md](docs/SETTINGS_EN.md#privacy) |
-| 🔍 | Common needs and where they map | [docs/FEATURES_EN.md](docs/FEATURES_EN.md#needs) |
-| 🚀 | Quick start | [docs/GUIDE_EN.md](docs/GUIDE_EN.md#start) |
-| 📦 | Download | [docs/GUIDE_EN.md](docs/GUIDE_EN.md#download) |
-| ✅ | Relationship to upstream | [docs/GUIDE_EN.md](docs/GUIDE_EN.md#upstream) |
-| 🙏 | Credits | [docs/GUIDE_EN.md](docs/GUIDE_EN.md#credits) |
+| ⚡ | [Prompt prefix cache optimization](docs/FEATURES_EN.md#cache) | [View →](docs/FEATURES_EN.md#cache) |
+| 🧠 | [Memory & long conversations](docs/FEATURES_EN.md#memory) | [View →](docs/FEATURES_EN.md#memory) |
+| 🧿 | [Jev decisioning](docs/FEATURES_EN.md#jev) | [View →](docs/FEATURES_EN.md#jev) |
+| 🧩 | [Plugin system](docs/FEATURES_EN.md#plugins) | [View →](docs/FEATURES_EN.md#plugins) |
+| 🍺 | [SillyTavern compatibility](docs/TAVERN_EN.md#tavern) | [View →](docs/TAVERN_EN.md#tavern) |
+| 🗼 | [Proxy-station compatibility & anti-empty-reply](docs/FEATURES_EN.md#proxy) | [View →](docs/FEATURES_EN.md#proxy) |
+| 🔊 | [Doubao voice](docs/FEATURES_EN.md#voice) | [View →](docs/FEATURES_EN.md#voice) |
+| 📱 | [On-device augmentation](docs/FEATURES_EN.md#phone) | [View →](docs/FEATURES_EN.md#phone) |
+| 🎨 | [Appearance & themes](docs/FEATURES_EN.md#appearance) | [View →](docs/FEATURES_EN.md#appearance) |
+| 🛠 | [Skills & tools](docs/FEATURES_EN.md#tools) | [View →](docs/FEATURES_EN.md#tools) |
+| 💞 | [Companionship](docs/FEATURES_EN.md#companionship) | [View →](docs/FEATURES_EN.md#companionship) |
+| 🏮 | [HuaDeng Settings](docs/SETTINGS_EN.md#settings) | [View →](docs/SETTINGS_EN.md#settings) |
+| 🛡 | [Privacy & stability](docs/SETTINGS_EN.md#privacy) | [View →](docs/SETTINGS_EN.md#privacy) |
+| 🔍 | [Common needs and where they map](docs/FEATURES_EN.md#needs) | [View →](docs/FEATURES_EN.md#needs) |
+| 🚀 | [Quick start](docs/GUIDE_EN.md#start) | [View →](docs/GUIDE_EN.md#start) |
+| 📦 | [Download](docs/GUIDE_EN.md#download) | [View →](docs/GUIDE_EN.md#download) |
+| ✅ | [Relationship to upstream](docs/GUIDE_EN.md#upstream) | [View →](docs/GUIDE_EN.md#upstream) |
+| 🙏 | [Credits](docs/GUIDE_EN.md#credits) | [View →](docs/GUIDE_EN.md#credits) |
 
 ---
 
@@ -89,9 +89,9 @@ Thanks to [砂糖酒馆](https://ai.ota1245.top/) for supporting the ongoing imp
 
 | Icon | Sponsor | Description | Link |
 |:---:|---|---|---|
-| <img src="docs/sponsors/shatang.png" width="56" height="56" alt="砂糖酒馆"/> | **砂糖酒馆** | Provides stable RP models and supports the ongoing improvement of this app | [ai.ota1245.top](https://ai.ota1245.top/) |
-| <img src="docs/sponsors/apophiscode.png" width="56" height="56" alt="ApophisCode"/> | **ApophisCode** | This project's AI capability is sponsored by the ApophisCode Seed Program, offering low-cost, stable access to mainstream LLM APIs | [apophiscode.com/r/rikkahub](https://www.apophiscode.com/r/rikkahub) |
-| 💬 | **Rikkahub·华灯 QQ Group** | Group ID 1129035651: faster replies, fast downloads and free community models | [Join](http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=XXbZtPG3SrT0QoGtn-19_rChhGgfCzh7&authKey=ww4WCnqfe%2BoKe68oaNW897iGbxMivTPwcfCoYhUYeHN40Bv2QGmyx8hco7Cxw6mO&noverify=0&group_code=1129035651) |
+| <img src="docs/sponsors/shatang.png" width="56" height="56" alt="砂糖酒馆"/> | [**砂糖酒馆**](https://ai.ota1245.top/) | Provides stable RP models and supports the ongoing improvement of this app | [Visit →](https://ai.ota1245.top/) |
+| <img src="docs/sponsors/apophiscode.png" width="56" height="56" alt="ApophisCode"/> | [**ApophisCode**](https://www.apophiscode.com/r/rikkahub) | This project's AI capability is sponsored by the ApophisCode Seed Program, offering low-cost, stable access to mainstream LLM APIs | [Visit →](https://www.apophiscode.com/r/rikkahub) |
+| 💬 | [**Rikkahub·华灯 QQ Group**](http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=XXbZtPG3SrT0QoGtn-19_rChhGgfCzh7&authKey=ww4WCnqfe%2BoKe68oaNW897iGbxMivTPwcfCoYhUYeHN40Bv2QGmyx8hco7Cxw6mO&noverify=0&group_code=1129035651) | Group ID 1129035651: faster replies, fast downloads and free community models | [Join →](http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=XXbZtPG3SrT0QoGtn-19_rChhGgfCzh7&authKey=ww4WCnqfe%2BoKe68oaNW897iGbxMivTPwcfCoYhUYeHN40Bv2QGmyx8hco7Cxw6mO&noverify=0&group_code=1129035651) |
 
 Thanks to the ApophisCode Seed Program for providing AI support to open-source projects. ApophisCode offers low-cost, stable access to mainstream LLM APIs.
 

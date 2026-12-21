@@ -45,9 +45,9 @@
 
 | 图标 | 赞助商 | 说明 | 链接 |
 |:---:|---|---|---|
-| <img src="docs/sponsors/shatang.png" width="56" height="56" alt="砂糖酒馆"/> | **砂糖酒馆** | 致力于提供稳定的 RP 模型，对本软件的完善和更新提供支持 | [ai.ota1245.top](https://ai.ota1245.top/) |
-| <img src="docs/sponsors/apophiscode.png" width="56" height="56" alt="ApophisCode"/> | **ApophisCode** | 本项目的 AI 能力由 ApophisCode 种子计划赞助，提供低价稳定的主流大模型 API 接入 | [apophiscode.com/r/rikkahub](https://www.apophiscode.com/r/rikkahub) |
-| 💬 | **Rikkahub·华灯 QQ 交流群** | 群号 1129035651：反馈问题更快回复，高速下载、免费公益模型 | [点击加群](http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=XXbZtPG3SrT0QoGtn-19_rChhGgfCzh7&authKey=ww4WCnqfe%2BoKe68oaNW897iGbxMivTPwcfCoYhUYeHN40Bv2QGmyx8hco7Cxw6mO&noverify=0&group_code=1129035651) |
+| <img src="docs/sponsors/shatang.png" width="56" height="56" alt="砂糖酒馆"/> | [**砂糖酒馆**](https://ai.ota1245.top/) | 致力于提供稳定的 RP 模型，对本软件的完善和更新提供支持 | [点击前往 →](https://ai.ota1245.top/) |
+| <img src="docs/sponsors/apophiscode.png" width="56" height="56" alt="ApophisCode"/> | [**ApophisCode**](https://www.apophiscode.com/r/rikkahub) | 本项目的 AI 能力由 ApophisCode 种子计划赞助，提供低价稳定的主流大模型 API 接入 | [点击前往 →](https://www.apophiscode.com/r/rikkahub) |
+| 💬 | [**Rikkahub·华灯 QQ 交流群**](http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=XXbZtPG3SrT0QoGtn-19_rChhGgfCzh7&authKey=ww4WCnqfe%2BoKe68oaNW897iGbxMivTPwcfCoYhUYeHN40Bv2QGmyx8hco7Cxw6mO&noverify=0&group_code=1129035651) | 群号 1129035651：反馈问题更快回复，高速下载、免费公益模型 | [点击加群 →](http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=XXbZtPG3SrT0QoGtn-19_rChhGgfCzh7&authKey=ww4WCnqfe%2BoKe68oaNW897iGbxMivTPwcfCoYhUYeHN40Bv2QGmyx8hco7Cxw6mO&noverify=0&group_code=1129035651) |
 
 ---
 
@@ -55,24 +55,24 @@
 
 | 图标 | 功能 | 直达 |
 |:---:|---|---|
-| ⚡ | 提示词前缀缓存优化 | [docs/FEATURES_CN.md](docs/FEATURES_CN.md#cache) |
-| 🧠 | 记忆与长对话 | [docs/FEATURES_CN.md](docs/FEATURES_CN.md#memory) |
-| 🧿 | Jev 智能决策 | [docs/FEATURES_CN.md](docs/FEATURES_CN.md#jev) |
-| 🧩 | 插件系统 | [docs/FEATURES_CN.md](docs/FEATURES_CN.md#plugins) |
-| 🍺 | 酒馆深度兼容 | [docs/TAVERN_CN.md](docs/TAVERN_CN.md#tavern) |
-| 🗼 | 中转站兼容与防空回复 | [docs/FEATURES_CN.md](docs/FEATURES_CN.md#proxy) |
-| 🔊 | 豆包语音 | [docs/FEATURES_CN.md](docs/FEATURES_CN.md#voice) |
-| 📱 | 手机增强 | [docs/FEATURES_CN.md](docs/FEATURES_CN.md#phone) |
-| 🎨 | 外观自定义与主题 | [docs/FEATURES_CN.md](docs/FEATURES_CN.md#appearance) |
-| 🛠 | 技能与工具 | [docs/FEATURES_CN.md](docs/FEATURES_CN.md#tools) |
-| 💞 | 情感陪伴 | [docs/FEATURES_CN.md](docs/FEATURES_CN.md#companionship) |
-| 🏮 | 华灯设置 | [docs/SETTINGS_CN.md](docs/SETTINGS_CN.md#settings) |
-| 🛡 | 隐私与稳定性 | [docs/SETTINGS_CN.md](docs/SETTINGS_CN.md#privacy) |
-| 🔍 | 常见需求对照 | [docs/FEATURES_CN.md](docs/FEATURES_CN.md#needs) |
-| 🚀 | 快速开始 | [docs/GUIDE_CN.md](docs/GUIDE_CN.md#start) |
-| 📦 | 下载 | [docs/GUIDE_CN.md](docs/GUIDE_CN.md#download) |
-| ✅ | 与上游的关系 | [docs/GUIDE_CN.md](docs/GUIDE_CN.md#upstream) |
-| 🙏 | 致谢与版权 | [docs/GUIDE_CN.md](docs/GUIDE_CN.md#credits) |
+| ⚡ | [提示词前缀缓存优化](docs/FEATURES_CN.md#cache) | [点击查看 →](docs/FEATURES_CN.md#cache) |
+| 🧠 | [记忆与长对话](docs/FEATURES_CN.md#memory) | [点击查看 →](docs/FEATURES_CN.md#memory) |
+| 🧿 | [Jev 智能决策](docs/FEATURES_CN.md#jev) | [点击查看 →](docs/FEATURES_CN.md#jev) |
+| 🧩 | [插件系统](docs/FEATURES_CN.md#plugins) | [点击查看 →](docs/FEATURES_CN.md#plugins) |
+| 🍺 | [酒馆深度兼容](docs/TAVERN_CN.md#tavern) | [点击查看 →](docs/TAVERN_CN.md#tavern) |
+| 🗼 | [中转站兼容与防空回复](docs/FEATURES_CN.md#proxy) | [点击查看 →](docs/FEATURES_CN.md#proxy) |
+| 🔊 | [豆包语音](docs/FEATURES_CN.md#voice) | [点击查看 →](docs/FEATURES_CN.md#voice) |
+| 📱 | [手机增强](docs/FEATURES_CN.md#phone) | [点击查看 →](docs/FEATURES_CN.md#phone) |
+| 🎨 | [外观自定义与主题](docs/FEATURES_CN.md#appearance) | [点击查看 →](docs/FEATURES_CN.md#appearance) |
+| 🛠 | [技能与工具](docs/FEATURES_CN.md#tools) | [点击查看 →](docs/FEATURES_CN.md#tools) |
+| 💞 | [情感陪伴](docs/FEATURES_CN.md#companionship) | [点击查看 →](docs/FEATURES_CN.md#companionship) |
+| 🏮 | [华灯设置](docs/SETTINGS_CN.md#settings) | [点击查看 →](docs/SETTINGS_CN.md#settings) |
+| 🛡 | [隐私与稳定性](docs/SETTINGS_CN.md#privacy) | [点击查看 →](docs/SETTINGS_CN.md#privacy) |
+| 🔍 | [常见需求对照](docs/FEATURES_CN.md#needs) | [点击查看 →](docs/FEATURES_CN.md#needs) |
+| 🚀 | [快速开始](docs/GUIDE_CN.md#start) | [点击查看 →](docs/GUIDE_CN.md#start) |
+| 📦 | [下载](docs/GUIDE_CN.md#download) | [点击查看 →](docs/GUIDE_CN.md#download) |
+| ✅ | [与上游的关系](docs/GUIDE_CN.md#upstream) | [点击查看 →](docs/GUIDE_CN.md#upstream) |
+| 🙏 | [致谢与版权](docs/GUIDE_CN.md#credits) | [点击查看 →](docs/GUIDE_CN.md#credits) |
 
 ---
 
@@ -90,9 +90,9 @@
 
 | 图标 | 赞助商 | 说明 | 链接 |
 |:---:|---|---|---|
-| <img src="docs/sponsors/shatang.png" width="56" height="56" alt="砂糖酒馆"/> | **砂糖酒馆** | 致力于提供稳定的 RP 模型，对本软件的完善和更新提供支持 | [ai.ota1245.top](https://ai.ota1245.top/) |
-| <img src="docs/sponsors/apophiscode.png" width="56" height="56" alt="ApophisCode"/> | **ApophisCode** | 本项目的 AI 能力由 ApophisCode 种子计划赞助，提供低价稳定的主流大模型 API 接入 | [apophiscode.com/r/rikkahub](https://www.apophiscode.com/r/rikkahub) |
-| 💬 | **Rikkahub·华灯 QQ 交流群** | 群号 1129035651：反馈问题更快回复，高速下载、免费公益模型 | [点击加群](http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=XXbZtPG3SrT0QoGtn-19_rChhGgfCzh7&authKey=ww4WCnqfe%2BoKe68oaNW897iGbxMivTPwcfCoYhUYeHN40Bv2QGmyx8hco7Cxw6mO&noverify=0&group_code=1129035651) |
+| <img src="docs/sponsors/shatang.png" width="56" height="56" alt="砂糖酒馆"/> | [**砂糖酒馆**](https://ai.ota1245.top/) | 致力于提供稳定的 RP 模型，对本软件的完善和更新提供支持 | [点击前往 →](https://ai.ota1245.top/) |
+| <img src="docs/sponsors/apophiscode.png" width="56" height="56" alt="ApophisCode"/> | [**ApophisCode**](https://www.apophiscode.com/r/rikkahub) | 本项目的 AI 能力由 ApophisCode 种子计划赞助，提供低价稳定的主流大模型 API 接入 | [点击前往 →](https://www.apophiscode.com/r/rikkahub) |
+| 💬 | [**Rikkahub·华灯 QQ 交流群**](http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=XXbZtPG3SrT0QoGtn-19_rChhGgfCzh7&authKey=ww4WCnqfe%2BoKe68oaNW897iGbxMivTPwcfCoYhUYeHN40Bv2QGmyx8hco7Cxw6mO&noverify=0&group_code=1129035651) | 群号 1129035651：反馈问题更快回复，高速下载、免费公益模型 | [点击加群 →](http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=XXbZtPG3SrT0QoGtn-19_rChhGgfCzh7&authKey=ww4WCnqfe%2BoKe68oaNW897iGbxMivTPwcfCoYhUYeHN40Bv2QGmyx8hco7Cxw6mO&noverify=0&group_code=1129035651) |
 
 感谢 ApophisCode 种子计划对开源项目提供 AI 支持。ApophisCode 提供低价稳定的主流大模型 API 接入。
 
