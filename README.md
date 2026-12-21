@@ -40,6 +40,14 @@
 
 ---
 
+## 💖 Sponsors
+
+- <img src="docs/sponsors/shatang.png" width="32" alt="砂糖酒馆"/> **[砂糖酒馆](https://ai.ota1245.top/)** — provides stable RP models and supports the ongoing improvement of this app
+- <img src="docs/sponsors/apophiscode.png" width="32" alt="ApophisCode"/> **[ApophisCode](https://www.apophiscode.com/r/rikkahub)** — This project is sponsored by the ApophisCode Seed Program. ApophisCode provides stable API access to mainstream LLMs.
+- 💬 **[Rikkahub·华灯 QQ Group](http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=XXbZtPG3SrT0QoGtn-19_rChhGgfCzh7&authKey=ww4WCnqfe%2BoKe68oaNW897iGbxMivTPwcfCoYhUYeHN40Bv2QGmyx8hco7Cxw6mO&noverify=0&group_code=1129035651) (Group ID 1129035651)** — faster replies, fast downloads and free community models
+
+---
+
 ## ✨ Features
 
 | Icon | Feature | Link |
@@ -62,14 +70,6 @@
 | 📦 | Download | [docs/GUIDE_EN.md](docs/GUIDE_EN.md#download) |
 | ✅ | Relationship to upstream | [docs/GUIDE_EN.md](docs/GUIDE_EN.md#upstream) |
 | 🙏 | Credits | [docs/GUIDE_EN.md](docs/GUIDE_EN.md#credits) |
-
----
-
-## 💖 Sponsors
-
-Thanks to [砂糖酒馆](https://ai.ota1245.top/), who supports the ongoing improvement of this app and provides stable RP models!
-
-Join the QQ feedback / RP group [【Rikkahub·华灯】](http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=XXbZtPG3SrT0QoGtn-19_rChhGgfCzh7&authKey=ww4WCnqfe%2BoKe68oaNW897iGbxMivTPwcfCoYhUYeHN40Bv2QGmyx8hco7Cxw6mO&noverify=0&group_code=1129035651) for faster replies, fast downloads and free community models.
 
 ---
 
