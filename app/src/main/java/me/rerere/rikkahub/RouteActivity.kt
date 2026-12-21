@@ -219,6 +219,51 @@ class RouteActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (BuildConfig.DEBUG) {
+            // Temporary diagnostics. Never log dynamic keys, values or exception messages.
+            runCatching { logSavedStateSizes(outState) }.onFailure {
+                android.util.Log.d("SavedStateSize", "measurement unavailable")
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun logSavedStateSizes(state: Bundle) {
+        val parcel = android.os.Parcel.obtain()
+        try {
+            fun measure(value: Any?): Int {
+                parcel.setDataSize(0)
+                parcel.setDataPosition(0)
+                if (value is Bundle) parcel.writeBundle(value) else parcel.writeValue(value)
+                return parcel.dataSize()
+            }
+
+            fun report(bundle: Bundle, path: String, depth: Int) {
+                bundle.keySet().forEachIndexed { index, key ->
+                    val value = bundle.get(key)
+                    val bytes = measure(value)
+                    if (bytes < 1024) return@forEachIndexed
+                    val kind = when {
+                        key == "androidx.lifecycle.BundlableSavedStateRegistry.key" -> "registry"
+                        key.startsWith("SaveableStateRegistry:Dialog:") -> "dialog"
+                        key.startsWith("SaveableStateRegistry:") -> "compose"
+                        else -> "field"
+                    }
+                    val label = "$path/$kind#$index"
+                    android.util.Log.d("SavedStateSize", "$label bytes=$bytes")
+                    if (value is Bundle && depth < 4) report(value, label, depth + 1)
+                }
+            }
+
+            android.util.Log.d("SavedStateSize", "activity bytes=${measure(state)}")
+            report(state, "activity", 0)
+        } finally {
+            parcel.recycle()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         disableNavigationBarContrast()
