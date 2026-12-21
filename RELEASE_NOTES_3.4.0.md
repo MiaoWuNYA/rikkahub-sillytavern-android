@@ -46,9 +46,20 @@
 
 华灯不会对上下文进行自动压缩，可放心使用。
 
+感谢供应商[砂糖酒馆](https://ai.ota1245.top/) 对本软件的完善和更新支持，砂糖酒馆致力于提供稳定的 RP 模型！
+
 ## 💖 赞助商
 
-| 赞助商 | 说明 |
-|---|---|
-| [砂糖酒馆](https://ai.ota1245.top/) | 致力于提供稳定的 RP 模型，对本软件的完善和更新提供支持 |
-| [ApophisCode](https://www.apophiscode.com/r/rikkahub) | 本项目的 AI 能力由 ApophisCode 种子计划赞助，提供低价稳定的主流大模型 API 接入 |
+<table>
+  <tr>
+    <td><a href="https://ai.ota1245.top/">砂糖酒馆</a></td>
+    <td>致力于提供稳定的 RP 模型，对本软件的完善和更新提供支持</td>
+  </tr>
+  <tr>
+    <td><a href="https://www.apophiscode.com/r/rikkahub">ApophisCode</a></td>
+    <td>本项目的 AI 能力由 ApophisCode 种子计划赞助，提供低价稳定的主流大模型 API 接入</td>
+  </tr>
+</table>
+
+
+---
