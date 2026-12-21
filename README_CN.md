@@ -43,9 +43,11 @@
 
 ## 💖 赞助商
 
-- <img src="docs/sponsors/shatang.png" width="32" alt="砂糖酒馆"/> **[砂糖酒馆](https://ai.ota1245.top/)** —— 致力于提供稳定的 RP 模型，对本软件的完善和更新提供支持
-- <img src="docs/sponsors/apophiscode.png" width="32" alt="ApophisCode"/> **[ApophisCode](https://www.apophiscode.com/r/rikkahub)** —— 本项目的 AI 能力由 ApophisCode 种子计划赞助。ApophisCode 提供稳定的主流大模型 API 接入。
-- 💬 **[Rikkahub·华灯 QQ 交流群](http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=XXbZtPG3SrT0QoGtn-19_rChhGgfCzh7&authKey=ww4WCnqfe%2BoKe68oaNW897iGbxMivTPwcfCoYhUYeHN40Bv2QGmyx8hco7Cxw6mO&noverify=0&group_code=1129035651)（群号 1129035651）** —— 反馈问题更快回复，群里可享高速下载，获取免费公益模型，欢迎加群体验
+| 图标 | 赞助商 | 说明 | 链接 |
+|:---:|---|---|---|
+| <img src="docs/sponsors/shatang.png" width="56" height="56" alt="砂糖酒馆"/> | **砂糖酒馆** | 致力于提供稳定的 RP 模型，对本软件的完善和更新提供支持 | [ai.ota1245.top](https://ai.ota1245.top/) |
+| <img src="docs/sponsors/apophiscode.png" width="56" height="56" alt="ApophisCode"/> | **ApophisCode** | 本项目的 AI 能力由 ApophisCode 种子计划赞助，提供低价稳定的主流大模型 API 接入 | [apophiscode.com/r/rikkahub](https://www.apophiscode.com/r/rikkahub) |
+| 💬 | **Rikkahub·华灯 QQ 交流群** | 群号 1129035651：反馈问题更快回复，高速下载、免费公益模型 | [点击加群](http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=XXbZtPG3SrT0QoGtn-19_rChhGgfCzh7&authKey=ww4WCnqfe%2BoKe68oaNW897iGbxMivTPwcfCoYhUYeHN40Bv2QGmyx8hco7Cxw6mO&noverify=0&group_code=1129035651) |
 
 ---
 
@@ -79,6 +81,20 @@
 本项目站在前人的肩膀上：感谢上游项目与所有同源分支的作者和贡献者——酒馆系统、记忆、插件、外观自定义等特色功能都源自他们的开源工作；也感谢所有提交 PR、反馈问题与提供建议的朋友，这个分支离不开大家。
 
 各项目来源与许可证详见 [致谢与版权说明](docs/GUIDE_CN.md#credits)。本项目与上游均为 **AGPL-3.0** 许可。
+
+---
+
+感谢供应商[砂糖酒馆](https://ai.ota1245.top/) 对本软件的完善和更新支持，砂糖酒馆致力于提供稳定的 RP 模型！
+
+## 💖 赞助商
+
+| 图标 | 赞助商 | 说明 | 链接 |
+|:---:|---|---|---|
+| <img src="docs/sponsors/shatang.png" width="56" height="56" alt="砂糖酒馆"/> | **砂糖酒馆** | 致力于提供稳定的 RP 模型，对本软件的完善和更新提供支持 | [ai.ota1245.top](https://ai.ota1245.top/) |
+| <img src="docs/sponsors/apophiscode.png" width="56" height="56" alt="ApophisCode"/> | **ApophisCode** | 本项目的 AI 能力由 ApophisCode 种子计划赞助，提供低价稳定的主流大模型 API 接入 | [apophiscode.com/r/rikkahub](https://www.apophiscode.com/r/rikkahub) |
+| 💬 | **Rikkahub·华灯 QQ 交流群** | 群号 1129035651：反馈问题更快回复，高速下载、免费公益模型 | [点击加群](http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=XXbZtPG3SrT0QoGtn-19_rChhGgfCzh7&authKey=ww4WCnqfe%2BoKe68oaNW897iGbxMivTPwcfCoYhUYeHN40Bv2QGmyx8hco7Cxw6mO&noverify=0&group_code=1129035651) |
+
+感谢 ApophisCode 种子计划对开源项目提供 AI 支持。ApophisCode 提供低价稳定的主流大模型 API 接入。
 
 ---
 

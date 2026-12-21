@@ -42,9 +42,11 @@
 
 ## 💖 Sponsors
 
-- <img src="docs/sponsors/shatang.png" width="32" alt="砂糖酒馆"/> **[砂糖酒馆](https://ai.ota1245.top/)** — provides stable RP models and supports the ongoing improvement of this app
-- <img src="docs/sponsors/apophiscode.png" width="32" alt="ApophisCode"/> **[ApophisCode](https://www.apophiscode.com/r/rikkahub)** — This project is sponsored by the ApophisCode Seed Program. ApophisCode provides stable API access to mainstream LLMs.
-- 💬 **[Rikkahub·华灯 QQ Group](http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=XXbZtPG3SrT0QoGtn-19_rChhGgfCzh7&authKey=ww4WCnqfe%2BoKe68oaNW897iGbxMivTPwcfCoYhUYeHN40Bv2QGmyx8hco7Cxw6mO&noverify=0&group_code=1129035651) (Group ID 1129035651)** — faster replies, fast downloads and free community models
+| Icon | Sponsor | Description | Link |
+|:---:|---|---|---|
+| <img src="docs/sponsors/shatang.png" width="56" height="56" alt="砂糖酒馆"/> | **砂糖酒馆** | Provides stable RP models and supports the ongoing improvement of this app | [ai.ota1245.top](https://ai.ota1245.top/) |
+| <img src="docs/sponsors/apophiscode.png" width="56" height="56" alt="ApophisCode"/> | **ApophisCode** | This project's AI capability is sponsored by the ApophisCode Seed Program, offering low-cost, stable access to mainstream LLM APIs | [apophiscode.com/r/rikkahub](https://www.apophiscode.com/r/rikkahub) |
+| 💬 | **Rikkahub·华灯 QQ Group** | Group ID 1129035651: faster replies, fast downloads and free community models | [Join](http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=XXbZtPG3SrT0QoGtn-19_rChhGgfCzh7&authKey=ww4WCnqfe%2BoKe68oaNW897iGbxMivTPwcfCoYhUYeHN40Bv2QGmyx8hco7Cxw6mO&noverify=0&group_code=1129035651) |
 
 ---
 
@@ -78,6 +80,20 @@
 This project stands on the shoulders of others: thanks to the upstream project and to all authors and contributors of the same-origin forks — the tavern system, memory, plugins, appearance customization and other fork features all come from their open-source work. And thanks to everyone who submitted PRs, reported issues or shared suggestions. This branch would not exist without you.
 
 Project provenance and licenses are listed in [Credits](docs/GUIDE_EN.md#credits). This project and its upstreams are all **AGPL-3.0** licensed.
+
+---
+
+Thanks to [砂糖酒馆](https://ai.ota1245.top/) for supporting the ongoing improvement of this app and for providing stable RP models!
+
+## 💖 Sponsors
+
+| Icon | Sponsor | Description | Link |
+|:---:|---|---|---|
+| <img src="docs/sponsors/shatang.png" width="56" height="56" alt="砂糖酒馆"/> | **砂糖酒馆** | Provides stable RP models and supports the ongoing improvement of this app | [ai.ota1245.top](https://ai.ota1245.top/) |
+| <img src="docs/sponsors/apophiscode.png" width="56" height="56" alt="ApophisCode"/> | **ApophisCode** | This project's AI capability is sponsored by the ApophisCode Seed Program, offering low-cost, stable access to mainstream LLM APIs | [apophiscode.com/r/rikkahub](https://www.apophiscode.com/r/rikkahub) |
+| 💬 | **Rikkahub·华灯 QQ Group** | Group ID 1129035651: faster replies, fast downloads and free community models | [Join](http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=XXbZtPG3SrT0QoGtn-19_rChhGgfCzh7&authKey=ww4WCnqfe%2BoKe68oaNW897iGbxMivTPwcfCoYhUYeHN40Bv2QGmyx8hco7Cxw6mO&noverify=0&group_code=1129035651) |
+
+Thanks to the ApophisCode Seed Program for providing AI support to open-source projects. ApophisCode offers low-cost, stable access to mainstream LLM APIs.
 
 ---
 
