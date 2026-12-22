@@ -34,6 +34,18 @@ MCP（Model Context Protocol）是连接外部工具与数据源的开放协议�
 
 Floo 的工具包含部署、写数据库等强操作，建议配合「强制确认所有工具调用」策略使用，并按助手只勾选需要的工具。
 
+## 示例：Magic Hour（图片与视频生成）
+
+[Magic Hour](https://magichour.ai) 通过[远程 MCP 服务器](https://docs.magichour.ai/integration/model-context-protocol)生成和编辑图片、视频与音频，角色立绘、场景图、把图片做成短视频都可以在对话里完成：
+
+1. 在 [Magic Hour 开发者页面](https://magichour.ai/developer)创建 API 密钥；
+2. 进入 **设置 → 酒馆功能 → 扩展管理 → MCP**，新建服务器，类型选 **Streamable HTTP**，名称填 `Magic Hour`，URL 填 `https://mcp.magichour.ai/?profile=core`；
+3. 添加请求头 `Authorization: Bearer <你的 Magic Hour API 密钥>`；
+4. 保存并启用，拉取工具列表；
+5. 到 **助手详情 → MCP** 勾选 Magic Hour，然后问「我的 Magic Hour 还有多少积分」确认密钥有效。密钥错误时工具列表照样能拉取，但每次调用都会提示需要认证。
+
+生成类工具会消耗 Magic Hour 积分，建议配合「强制确认所有工具调用」策略使用。工具会先返回项目 ID，再由等待工具取回结果；应用的单次工具调用上限是 120 秒，视频没等到时让助手用同一个 ID 继续等待，不要重新生成。
+
 ## 使用特性
 
 - **OAuth 授权**：支持 OAuth 流程的服务器可直接授权，回调使用 localhost 规避中转 WAF 403；
