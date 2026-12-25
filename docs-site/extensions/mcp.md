@@ -34,6 +34,23 @@ MCP（Model Context Protocol）是连接外部工具与数据源的开放协议�
 
 Floo 的工具包含部署、写数据库等强操作，建议配合「强制确认所有工具调用」策略使用，并按助手只勾选需要的工具。
 
+## 示例：MartLLM（远程 Streamable HTTP）
+
+[MartLLM](https://martllm.com/docs/mcp?ref=agent:rikkahub) 用一个密钥提供图片、视频、音乐、语音与文本模型。它有两个远程 MCP 服务器，都是 Streamable HTTP，无需在安卓上运行本地进程：
+
+- **公开服务器（无需密钥）**：URL 填 `https://api.martllm.com/mcp/public`，只有三个只读工具 `list_models`、`get_model`、`quote`，用来查模型、看参数和请求报价，不生成任何内容，也不扣费；
+- **登录服务器**：URL 填 `https://api.martllm.com/mcp`，添加请求头 `Authorization: Bearer <你的 MartLLM API 密钥>`，助手即可生成图片、视频、音乐和语音。
+
+按上面的流程添加即可：
+
+1. 进入 **设置 → 酒馆功能 → 扩展管理 → MCP**，新建服务器；
+2. 类型选 **Streamable HTTP**，名称填 `MartLLM`，URL 填上面两者之一；
+3. 使用登录服务器时，在 [密钥页](https://martllm.com/dashboard/keys) 创建密钥并按上面添加请求头；密钥错误时连接会返回 401，工具列表拉取不到；
+4. 保存并启用，拉取工具列表确认连接成功；
+5. 到 **助手详情 → MCP** 勾选 MartLLM，并按助手只勾选需要的工具。
+
+登录服务器的生成类工具会从账户余额扣费，建议配合「强制确认所有工具调用」策略使用，并先用 `quote` 查看价格。应用的单次工具调用上限是 120 秒：视频和音乐用 `start_video` / `start_music` 开始后会返回任务 ID，再用 `wait_job`（每次最多等待 50 秒）反复查询同一个任务，直到完成，不要重新生成。
+
 ## 使用特性
 
 - **OAuth 授权**：支持 OAuth 流程的服务器可直接授权，回调使用 localhost 规避中转 WAF 403；
