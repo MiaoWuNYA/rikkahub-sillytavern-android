@@ -34,6 +34,18 @@ MCP（Model Context Protocol）是连接外部工具与数据源的开放协议�
 
 Floo 的工具包含部署、写数据库等强操作，建议配合「强制确认所有工具调用」策略使用，并按助手只勾选需要的工具。
 
+## 示例：bf16.ai（远程 Streamable HTTP）
+
+[bf16.ai](https://bf16.ai) 提供零留存（Zero Data Retention）、更少拒答的 OpenAI 兼容推理服务（目录含 4 个 `bf16/auto*` 智能路由与 7 个 1M 上下文 / 131K 输出模型，默认 `deepseek/deepseek-v4.1-flash-uncensored`，$0.14 / $0.045 / $0.55 每百万输入 / 缓存命中 / 输出 token）。它的远程 MCP 服务器基于 Streamable HTTP，无需在安卓上运行本地进程，提供 `bf16_list_models`（查询实时模型与定价）、`bf16_estimate_cost`（按缓存命中率估算费用）、`bf16_get_balance`（查询余额）与 `bf16_complete`（发起推理补全）四个工具。按上面的流程添加即可：
+
+1. 进入 **设置 → 酒馆功能 → 扩展管理 → MCP**，新建服务器；
+2. 类型选 **Streamable HTTP**，名称填 `bf16.ai`，URL 填 `https://api.bf16.ai/mcp`；
+3. 添加请求头 `Authorization: Bearer <你的 bf16.ai API 密钥>`（密钥以 `sk-bf16-v1-` 开头；未携带或格式无效时服务端返回 HTTP 401）；
+4. 保存并启用，拉取工具列表确认连接成功；
+5. 到 **助手详情 → MCP** 勾选 `bf16.ai`，按需要启用只读查询或推理工具。
+
+`bf16_complete` 会按模型费率从预付余额扣费，建议配合「强制确认所有工具调用」策略（或为该工具单独开启「需要审批」），仅需查询目录与估算成本时也可只勾选另外三个只读工具；单次 MCP 工具调用超时上限为 120 秒。如需直接把 bf16.ai 作为对话模型提供商使用，可在 **设置 → 模型与服务 → 提供商** 添加 OpenAI 兼容提供商，Base URL 填 `https://api.bf16.ai/v1` 并拉取 `/v1/models`（详见 [RikkaHub 配置指南](https://bf16.ai/docs/clients/rikkahub)）。
+
 ## 使用特性
 
 - **OAuth 授权**：支持 OAuth 流程的服务器可直接授权，回调使用 localhost 规避中转 WAF 403；
