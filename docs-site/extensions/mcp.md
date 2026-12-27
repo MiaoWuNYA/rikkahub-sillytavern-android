@@ -36,7 +36,7 @@ Floo 的工具包含部署、写数据库等强操作，建议配合「强制确
 
 ## 示例：bf16.ai（远程 Streamable HTTP）
 
-[bf16.ai](https://bf16.ai) 提供零留存（Zero Data Retention）、更少拒答的 OpenAI 兼容推理服务（目录含 4 个 `bf16/auto*` 智能路由与 7 个 1M 上下文 / 131K 输出模型，默认 `deepseek/deepseek-v4.1-flash-uncensored`，$0.14 / $0.045 / $0.55 每百万输入 / 缓存命中 / 输出 token）。它的远程 MCP 服务器基于 Streamable HTTP，无需在安卓上运行本地进程，提供 `bf16_list_models`（查询实时模型与定价）、`bf16_estimate_cost`（按缓存命中率估算费用）、`bf16_get_balance`（查询余额）与 `bf16_complete`（发起推理补全）四个工具。按上面的流程添加即可：
+[bf16.ai](https://bf16.ai) 提供零留存（Zero Data Retention）、更少拒答的 OpenAI 兼容推理服务（目录含 4 个 `bf16/auto*` 智能路由与 7 个 1M 上下文 / 131K 输出模型，默认 `deepseek/deepseek-v4.1-flash-uncensored`，$0.0765 / $0.03 / $0.342 每百万输入 / 缓存命中 / 输出 token）。它的远程 MCP 服务器基于 Streamable HTTP，无需在安卓上运行本地进程，提供 `bf16_list_models`（查询实时模型与定价）、`bf16_estimate_cost`（按缓存命中率估算费用）、`bf16_get_balance`（查询余额）与 `bf16_complete`（发起推理补全）四个工具。按上面的流程添加即可：
 
 1. 进入 **设置 → 酒馆功能 → 扩展管理 → MCP**，新建服务器；
 2. 类型选 **Streamable HTTP**，名称填 `bf16.ai`，URL 填 `https://api.bf16.ai/mcp`；
