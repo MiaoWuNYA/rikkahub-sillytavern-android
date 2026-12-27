@@ -107,6 +107,65 @@ internal class PanelMountState {
         resourcesTimedOut = false
     }
 
+    @Volatile
+    private var callbackOwner: Any? = null
+
+    @Volatile
+    private var onHeightCallback: ((Int) -> Unit)? = null
+
+    @Volatile
+    private var onCrashCallback: (() -> Unit)? = null
+
+    /** 最近一次由 JS 上报的面板高度（dp）；缓存容器复用时用于给新组合回填高度。 */
+    @Volatile
+    var lastReportedHeightDp: Int = 0
+        private set
+
+    fun bindCallbacks(
+        owner: Any,
+        onHeight: (Int) -> Unit,
+        onCrash: () -> Unit = {},
+    ) {
+        callbackOwner = owner
+        onHeightCallback = onHeight
+        onCrashCallback = onCrash
+    }
+
+    /** 解除对 Compose 回调闭包的强引用；指定 [owner] 时仅在仍由该调用方持有时解绑。 */
+    fun unbindCallbacks(owner: Any? = null) {
+        if (owner != null && callbackOwner !== owner) return
+        callbackOwner = null
+        onHeightCallback = null
+        onCrashCallback = null
+    }
+
+    /**
+     * 复用已挂载且已测得高度的缓存容器时，把最近一次上报高度同步给当前回调，
+     * 避免新组合因 contentHash 变化或高度缓存未命中、且 JS 侧高度未变跳过 panelResize 而卡在 0dp。
+     */
+    fun replayLastReportedHeight(): Boolean {
+        if (isDisposed || !mounted) return false
+        val height = lastReportedHeightDp
+        if (height <= 0) return false
+        val callback = onHeightCallback ?: return false
+        callback(height)
+        return true
+    }
+
+    internal fun dispatchHeight(rawHeight: Int) {
+        if (isDisposed) return
+        val clamped = rawHeight.coerceIn(0, 2_000_000)
+        if (clamped > 0) {
+            lastReportedHeightDp = clamped
+        }
+        onHeightCallback?.invoke(clamped)
+    }
+
+    internal fun dispatchCrash() {
+        if (isDisposed) return
+        onCrashCallback?.invoke()
+    }
+
     fun reloadNow() {
         if (isDisposed) return
         cancelReadyProbe()
@@ -121,6 +180,7 @@ internal class PanelMountState {
         pageReady = false
         everMounted = false
         mountedHtml = null
+        lastReportedHeightDp = 0
         appliedForeground = null
         appliedKey = null
         appliedViewportPx = 0
@@ -178,6 +238,7 @@ internal class PanelMountState {
             pageReady = false
             everMounted = false
             mountedHtml = null
+            lastReportedHeightDp = 0
             resetResourceSettleState()
             appliedForeground = null
             appliedKey = null
@@ -225,6 +286,7 @@ internal class PanelMountState {
         pageReady = false
         everMounted = false
         mountedHtml = null
+        lastReportedHeightDp = 0
         resetResourceSettleState()
         appliedForeground = null
         appliedKey = null
@@ -246,12 +308,14 @@ internal class PanelMountState {
         if (pageReady && pendingHtml != null) {
             everMounted = false
             mountedHtml = null
+            lastReportedHeightDp = 0
             tryMount()
             return true
         }
         pageReady = false
         everMounted = false
         mountedHtml = null
+        lastReportedHeightDp = 0
         appliedForeground = null
         appliedKey = null
         appliedViewportPx = 0
@@ -304,6 +368,7 @@ internal class PanelMountState {
         pageReady = false
         everMounted = false
         mountedHtml = null
+        lastReportedHeightDp = 0
         resetResourceSettleState()
         appliedForeground = null
         appliedKey = null
@@ -312,6 +377,8 @@ internal class PanelMountState {
 
     fun release() {
         isDisposed = true
+        unbindCallbacks()
+        lastReportedHeightDp = 0
         cancelReadyProbe()
         coalescedRemountScheduled = false
         runCatching { mainHandler?.removeCallbacks(coalescedRemountRunnable) }
@@ -380,6 +447,7 @@ internal class PanelMountState {
                 reloadCount++
                 everMounted = false
                 mountedHtml = null
+                lastReportedHeightDp = 0
                 appliedForeground = null
                 appliedKey = null
                 appliedViewportPx = 0
@@ -426,59 +494,72 @@ internal class PanelMountState {
 /** panel.html 里的 window.RikkaPanel：就绪/资源settle/高度/取待挂载 HTML 的回调面。 */
 @Keep
 internal class PanelBridge(
-    private val handler: Handler,
     private val mountState: PanelMountState,
-    private val onHeight: (Int) -> Unit,
+    private val postToMain: (Runnable) -> Unit,
 ) {
+    constructor(
+        handler: Handler,
+        mountState: PanelMountState,
+    ) : this(
+        mountState = mountState,
+        postToMain = { runnable -> handler.post(runnable) },
+    )
+
     private var firstMountLogged = false
 
     @JavascriptInterface
     fun onPanelRuntimeReady() {
         if (mountState.isDisposed) return
-        handler.post {
-            if (mountState.isDisposed) return@post
-            TavernRuntimeManager.recordWebViewBootStage(
-                hostType = "panel",
-                hostId = mountState.currentPendingKey().ifEmpty { "anon" },
-                stage = "runtime_ready",
-                detail = "source=onPanelRuntimeReady",
-            )
-            mountState.onPageReady()
-            mountState.tryMountIfNeeded()
-        }
+        postToMain(
+            Runnable {
+                if (mountState.isDisposed) return@Runnable
+                TavernRuntimeManager.recordWebViewBootStage(
+                    hostType = "panel",
+                    hostId = mountState.currentPendingKey().ifEmpty { "anon" },
+                    stage = "runtime_ready",
+                    detail = "source=onPanelRuntimeReady",
+                )
+                mountState.onPageReady()
+                mountState.tryMountIfNeeded()
+            },
+        )
     }
 
     @JavascriptInterface
     fun onPanelResourcesSettled(timedOut: Boolean) {
         if (mountState.isDisposed) return
-        handler.post {
-            if (mountState.isDisposed) return@post
-            TavernRuntimeManager.recordWebViewBootStage(
-                hostType = "panel",
-                hostId = mountState.currentPendingKey().ifEmpty { "anon" },
-                stage = "resources_settled",
-                detail = if (timedOut) "timed_out=true" else "complete",
-            )
-            mountState.markResourcesSettled(timedOut)
-        }
+        postToMain(
+            Runnable {
+                if (mountState.isDisposed) return@Runnable
+                TavernRuntimeManager.recordWebViewBootStage(
+                    hostType = "panel",
+                    hostId = mountState.currentPendingKey().ifEmpty { "anon" },
+                    stage = "resources_settled",
+                    detail = if (timedOut) "timed_out=true" else "complete",
+                )
+                mountState.markResourcesSettled(timedOut)
+            },
+        )
     }
 
     @JavascriptInterface
     fun panelResize(height: Int) {
         if (mountState.isDisposed) return
-        handler.post {
-            if (mountState.isDisposed) return@post
-            if (height > 0 && !firstMountLogged) {
-                firstMountLogged = true
-                TavernRuntimeManager.recordWebViewBootStage(
-                    hostType = "panel",
-                    hostId = mountState.currentPendingKey().ifEmpty { "anon" },
-                    stage = "first_panel_mount",
-                    detail = "height=" + height + "dp",
-                )
-            }
-            onHeight(height.coerceIn(0, 2_000_000))
-        }
+        postToMain(
+            Runnable {
+                if (mountState.isDisposed) return@Runnable
+                if (height > 0 && !firstMountLogged) {
+                    firstMountLogged = true
+                    TavernRuntimeManager.recordWebViewBootStage(
+                        hostType = "panel",
+                        hostId = mountState.currentPendingKey().ifEmpty { "anon" },
+                        stage = "first_panel_mount",
+                        detail = "height=" + height + "dp",
+                    )
+                }
+                mountState.dispatchHeight(height)
+            },
+        )
     }
 
     @JavascriptInterface
@@ -496,9 +577,11 @@ internal class PanelBridge(
     @JavascriptInterface
     fun onPanelError(message: String) {
         if (mountState.isDisposed) return
-        handler.post {
-            if (!mountState.isDisposed) mountState.lastError = message
-        }
+        postToMain(
+            Runnable {
+                if (!mountState.isDisposed) mountState.lastError = message
+            },
+        )
         TavernRuntimeManager.appendLog("error", "[panel] " + message)
     }
 }
