@@ -569,17 +569,20 @@ class VoiceCallService : Service(), KoinComponent {
     private fun startInterruptDetection() {
         interruptDetectJob?.cancel()
         interruptDetectJob = serviceScope.launch {
-            val baselineTranscript = _uiState.value.userTranscript
+            val detector = VoiceInterruptDetector(_uiState.value.userTranscript)
             while (true) {
                 delay(150)
                 if (_uiState.value.status != VoiceCallStatus.Speaking) break
                 if (isMuted) continue
 
                 val transcript = _uiState.value.userTranscript
-                val recentAmplitude = _uiState.value.amplitudes.takeLast(3).average().toFloat()
-                val hasNewTranscript = transcript.length > baselineTranscript.length + 1
-                val hasLoudVoice = recentAmplitude > 0.15f
-                if (hasNewTranscript || hasLoudVoice) {
+                val recentAmplitudes = _uiState.value.amplitudes.takeLast(3)
+                val recentAmplitude = if (recentAmplitudes.isEmpty()) {
+                    0f
+                } else {
+                    recentAmplitudes.average().toFloat()
+                }
+                if (detector.onSample(transcript, recentAmplitude)) {
                     Log.d(TAG, "检测到用户打断: transcript=$transcript, amplitude=$recentAmplitude")
                     interruptSpeaking()
                     break
@@ -756,5 +759,69 @@ class VoiceCallService : Service(), KoinComponent {
             serviceScope.cancel()
             super.onDestroy()
         }
+    }
+}
+
+/**
+ * TTS 播放期间的打断判定。
+ *
+ * 振幅只作为门控辅助，不能单独触发打断；必须同时有新的非空 transcript 证据。
+ * 文本证据要求 novel transcript 至少 [minTranscriptChars] 个字符，并连续 [minGrowthSamples]
+ * 次采样持续包含足够的文本：既可以是长度继续增长，也可以是流式 ASR 暂时稳定在同一段
+ * 两字以上的结果（避免一次返回多字后因文本不再变化而永远无法打断短句）。长度回退或
+ * 空文本会清零已有采样证据。单次流式部分结果达到 [directTranscriptChars] 个字符时也
+ * 可直接确认，不必等待最终完整 ASR 结果。
+ * 振幅门槛取 0.26，高于约 0.18 的环境底噪并留出余量，避免底噪直接停掉 TTS。
+ */
+internal class VoiceInterruptDetector(
+    baselineTranscript: String = "",
+    private val minTranscriptChars: Int = 2,
+    private val minGrowthSamples: Int = 2,
+    private val directTranscriptChars: Int = 4,
+    private val amplitudeGate: Float = 0.26f,
+) {
+    private val baseline = baselineTranscript.trim()
+    private var lastNovelLength = 0
+    private var growthSamples = 0
+
+    fun onSample(transcript: String, averageAmplitude: Float): Boolean {
+        val novelText = extractNovelText(transcript)
+        if (novelText.isEmpty()) {
+            // 空 transcript 清除旧的文本证据；振幅再高也不能单独打断。
+            lastNovelLength = 0
+            growthSamples = 0
+            return false
+        }
+
+        when {
+            novelText.length > lastNovelLength -> {
+                growthSamples += 1
+                lastNovelLength = novelText.length
+            }
+            novelText.length < lastNovelLength -> {
+                // ASR 修正或回退时重置连续采样证据，避免抖动拼成打断证据。
+                lastNovelLength = novelText.length
+                growthSamples = 0
+            }
+            novelText.length >= minTranscriptChars -> {
+                // 流式结果暂未变化但已包含足够新文本时，稳定采样同样算作连续证据。
+                growthSamples += 1
+            }
+            // 长度不变且不足 minTranscriptChars 时不累计，避免单字抖动拼成打断证据。
+        }
+        growthSamples = growthSamples.coerceAtMost(minGrowthSamples)
+
+        val hasTextEvidence = novelText.length >= minTranscriptChars &&
+            (growthSamples >= minGrowthSamples || novelText.length >= directTranscriptChars)
+        val hasVoiceGate = averageAmplitude.isFinite() && averageAmplitude >= amplitudeGate
+        return hasTextEvidence && hasVoiceGate
+    }
+
+    private fun extractNovelText(transcript: String): String {
+        val normalized = transcript.trim()
+        if (normalized.isEmpty()) return ""
+        if (baseline.isEmpty()) return normalized
+        if (normalized.startsWith(baseline)) return normalized.substring(baseline.length).trim()
+        return normalized
     }
 }
