@@ -173,6 +173,15 @@ private fun MemorySettingsTab(
     var showTimeReminderIntervalDialog by remember(assistant.id) { mutableStateOf(false) }
     var timeReminderIntervalInput by remember(assistant.id) { mutableStateOf("") }
 
+    // 滑条拖动时先改本地值，松手才保存；右侧显示必须读这里，否则拖动过程中仍是旧值。
+    // key 同时包含 assistant.id，切换助手时重置；保存后值回到一致，外部修改也能同步进来。
+    var localThreshold by remember(assistant.id, assistant.ragSimilarityThreshold) {
+        mutableFloatStateOf(assistant.ragSimilarityThreshold)
+    }
+    var localLimit by remember(assistant.id, assistant.ragLimit) {
+        mutableIntStateOf(assistant.ragLimit)
+    }
+
     if (showTimeReminderIntervalDialog) {
         val interval = timeReminderIntervalInput.toIntOrNull()?.takeIf { it > 0 }
         AlertDialog(
@@ -262,15 +271,12 @@ private fun MemorySettingsTab(
                     supportingContent = { Text(stringResource(R.string.assistant_page_memory_rag_threshold_desc)) },
                     trailingContent = {
                         Text(
-                            text = String.format(java.util.Locale.US, "%.2f", assistant.ragSimilarityThreshold),
+                            text = ragSimilarityThresholdLabel(localThreshold),
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary,
                         )
                     },
                 ) {
-                    var localThreshold by remember(assistant.ragSimilarityThreshold) {
-                        mutableFloatStateOf(assistant.ragSimilarityThreshold)
-                    }
                     Slider(
                         value = localThreshold,
                         onValueChange = { localThreshold = it },
@@ -287,13 +293,12 @@ private fun MemorySettingsTab(
                     supportingContent = { Text(stringResource(R.string.assistant_page_memory_rag_limit_desc)) },
                     trailingContent = {
                         Text(
-                            text = assistant.ragLimit.toString(),
+                            text = ragLimitLabel(localLimit),
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary,
                         )
                     },
                 ) {
-                    var localLimit by remember(assistant.ragLimit) { mutableIntStateOf(assistant.ragLimit) }
                     Slider(
                         value = localLimit.toFloat(),
                         onValueChange = { localLimit = it.toInt() },
@@ -577,6 +582,12 @@ private fun memoryConsolidationSummary(status: MemoryConsolidationStatus): Strin
         ).joinToString("\n").ifEmpty { stringResource(R.string.assistant_page_memory_dream_hint) }
     }
 }
+
+// 滑条右侧的数值显示，输入是拖动中的本地值而不是已保存的 assistant 字段
+internal fun ragSimilarityThresholdLabel(value: Float): String =
+    String.format(java.util.Locale.US, "%.2f", value)
+
+internal fun ragLimitLabel(value: Int): String = value.toString()
 
 // 按整秒显示成 "42s"、"1m 5s"
 private fun durationTextOf(duration: Duration): String = duration.inWholeSeconds.coerceAtLeast(1).seconds.toString()
