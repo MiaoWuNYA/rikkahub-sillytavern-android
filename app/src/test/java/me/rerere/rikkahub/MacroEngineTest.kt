@@ -7,6 +7,8 @@ import me.rerere.rikkahub.data.ai.transformers.DefaultPlaceholderProvider
 import me.rerere.rikkahub.data.ai.transformers.MacroEngine
 import me.rerere.rikkahub.data.ai.transformers.MacroVars
 import me.rerere.rikkahub.data.ai.transformers.PlaceholderCtx
+import me.rerere.rikkahub.data.ai.transformers.TurnMacroSnapshot
+import me.rerere.rikkahub.data.ai.transformers.buildTurnMacroSnapshot
 import me.rerere.rikkahub.data.datastore.DisplaySetting
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -85,6 +87,7 @@ class MacroEngineTest {
         conversationId: Uuid? = null,
         generationType: GenerationType? = null,
         settings: Settings = Settings(),
+        turnFrozen: TurnMacroSnapshot? = null,
     ): PlaceholderCtx = PlaceholderCtx(
         context = null,
         settingsStore = null,
@@ -94,6 +97,7 @@ class MacroEngineTest {
         messages = messages,
         conversationId = conversationId,
         generationType = generationType,
+        turnFrozen = turnFrozen,
     )
 
     // ---------- {{user}} 的取值来源（读盘未完成时不能落成 "user"） ----------
@@ -649,12 +653,109 @@ class MacroEngineTest {
     }
 
     @Test
+    fun idleDurationFrozenReferenceDependsOnGenerationTypeForSameLastUser() {
+        val resolver = DefaultPlaceholderProvider.placeholders.getValue("idleDuration").resolver
+        val now = java.time.LocalDateTime.now()
+        val previousUser = UIMessage.user("previous").copy(
+            createdAt = kotlinx.datetime.LocalDateTime.parse(now.minusHours(5).toString()),
+        )
+        val currentUser = UIMessage.user("current").copy(
+            createdAt = kotlinx.datetime.LocalDateTime.parse(now.toString()),
+        )
+        // 同一条消息列表、同一个末尾 user 消息，仅 generationType 不同
+        val messages = listOf(previousUser, UIMessage.assistant("reply"), currentUser)
+
+        val normalSnapshot = buildTurnMacroSnapshot(
+            messages = messages,
+            generationType = GenerationType.NORMAL,
+            cacheFriendlyTimeMacros = false,
+        )
+        val normalResult = resolver(
+            ctx(
+                messages = messages,
+                generationType = GenerationType.NORMAL,
+                turnFrozen = normalSnapshot,
+            )
+        )
+        assertTrue("NORMAL 应跳过末尾当前 user，取上一条: $normalResult", normalResult.matches(Regex("[4-6] 小时前")))
+
+        val regenerateSnapshot = buildTurnMacroSnapshot(
+            messages = messages,
+            generationType = GenerationType.REGENERATE,
+            cacheFriendlyTimeMacros = false,
+        )
+        val regenerateResult = resolver(
+            ctx(
+                messages = messages,
+                generationType = GenerationType.REGENERATE,
+                turnFrozen = regenerateSnapshot,
+            )
+        )
+        assertEquals("刚刚", regenerateResult)
+        assertNotEquals(normalSnapshot.frozenIdleReference, regenerateSnapshot.frozenIdleReference)
+    }
+
+    @Test
     fun idleDurationReturnsEmptyWhenThereIsNoPreviousUserTurn() {
         val resolver = DefaultPlaceholderProvider.placeholders.getValue("idleDuration").resolver
         val onlyUser = UIMessage.user("current")
         val c = ctx(messages = listOf(onlyUser))
 
         assertEquals("", resolver(c))
+    }
+
+    // ---------- idleDuration 在工具循环中按轮冻结 ----------
+
+    @Test
+    fun idleDurationReferenceStaysFrozenAcrossToolLoopSteps() {
+        val resolver = DefaultPlaceholderProvider.placeholders.getValue("idleDuration").resolver
+        val now = java.time.LocalDateTime.now()
+        val previousUser = UIMessage.user("previous").copy(
+            createdAt = kotlinx.datetime.LocalDateTime.parse(now.minusHours(5).toString()),
+        )
+        val currentUser = UIMessage.user("current").copy(
+            createdAt = kotlinx.datetime.LocalDateTime.parse(now.toString()),
+        )
+        // 首步：普通发送，messages 末尾是本轮触发的 USER 消息 → 跳过它，参考上一条用户消息
+        val firstStepMessages = listOf(previousUser, UIMessage.assistant("reply"), currentUser)
+        val snapshot = buildTurnMacroSnapshot(
+            messages = firstStepMessages,
+            generationType = null,
+            cacheFriendlyTimeMacros = false,
+        )
+        val firstStepResult = resolver(ctx(messages = firstStepMessages, turnFrozen = snapshot))
+        assertTrue("首步应参考上一条用户消息: $firstStepResult", firstStepResult.matches(Regex("[4-6] 小时前")))
+
+        // 工具循环后续步骤：末尾变成本轮生成的 assistant/tool 消息。
+        // 若每步实时重新推断会取到 currentUser（刚创建）→ "刚刚"；冻结后必须与首步一致。
+        val laterStepMessages = firstStepMessages + listOf(
+            UIMessage.assistant("tool call"),
+            UIMessage.assistant("tool result consumed"),
+        )
+        val laterStepResult = resolver(ctx(messages = laterStepMessages, turnFrozen = snapshot))
+        assertTrue("后续步骤应复用首步参考消息: $laterStepResult", laterStepResult.matches(Regex("[4-6] 小时前")))
+        assertNotEquals("刚刚", laterStepResult)
+    }
+
+    @Test
+    fun idleDurationSingleUserStaysEmptyAcrossToolLoopSteps() {
+        val resolver = DefaultPlaceholderProvider.placeholders.getValue("idleDuration").resolver
+        val now = java.time.LocalDateTime.now()
+        val currentUser = UIMessage.user("current").copy(
+            createdAt = kotlinx.datetime.LocalDateTime.parse(now.minusMinutes(45).toString()),
+        )
+        // 首步只有当前用户消息：没有上一轮用户消息，参考为空
+        val firstStepMessages = listOf(currentUser)
+        val snapshot = buildTurnMacroSnapshot(
+            messages = firstStepMessages,
+            generationType = null,
+            cacheFriendlyTimeMacros = false,
+        )
+        assertEquals("", resolver(ctx(messages = firstStepMessages, turnFrozen = snapshot)))
+
+        // 后续步骤末尾变为 assistant：冻结的空参考仍保持为空，不能改取当前用户变成 "45 分钟前"
+        val laterStepMessages = firstStepMessages + UIMessage.assistant("tool loop reply")
+        assertEquals("", resolver(ctx(messages = laterStepMessages, turnFrozen = snapshot)))
     }
 
     @Test

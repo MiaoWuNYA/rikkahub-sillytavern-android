@@ -62,12 +62,71 @@ data class PlaceholderCtx(
  * - frozenLastIndex：{{allchatrange}} 冻结的 lastIndex（每步 +1 会改写前缀）
  * - frozenLastCharText：{{lastMessage}}/{{lastCharMessage}} 冻结值
  *   （第 2 步起 messages 末尾是本轮新生成的 assistant 消息，实时解析会变）
+ * - frozenIdleReference：{{idleDuration}} 的参考消息（按本轮首步的 messages 尾部推断后冻结；
+ *   工具循环后续步骤末尾会从 USER 变成 assistant/tool，实时推断会改取当前用户导致同轮取值跳变）
  */
 class TurnMacroSnapshot(
     val frozenTime: LocalDateTime,
     val frozenLastIndex: Int,
     val frozenLastCharText: String,
+    val frozenIdleReference: UIMessage? = null,
 )
+
+/**
+ * 按本轮首步的消息列表构建冻结快照（时间、位置、idleDuration 参考消息）。
+ * 传入的 generationType 决定普通发送是否跳过末尾触发本轮的用户消息、REGENERATE 是否保留当前用户。
+ */
+internal fun buildTurnMacroSnapshot(
+    messages: List<UIMessage>,
+    generationType: GenerationType?,
+    cacheFriendlyTimeMacros: Boolean,
+    now: LocalDateTime = LocalDateTime.now(),
+): TurnMacroSnapshot {
+    val aligned = if (cacheFriendlyTimeMacros) {
+        now.minusMinutes((now.minute % 5).toLong()).withSecond(0).withNano(0)
+    } else now
+    val lastCharText = messages.lastOrNull { msg ->
+        msg.role == MessageRole.ASSISTANT &&
+            !msg.isInjectedBlock() &&
+            msg.annotations.none { a -> a is UIMessageAnnotation.ExampleMessage }
+    }?.parts?.filterIsInstance<UIMessagePart.Text>()?.joinToString("") { it.text } ?: ""
+    return TurnMacroSnapshot(
+        frozenTime = aligned,
+        frozenLastIndex = messages.lastIndex,
+        frozenLastCharText = lastCharText,
+        frozenIdleReference = resolveIdleDurationReference(messages, generationType),
+    )
+}
+
+/**
+ * 推断 {{idleDuration}} 的参考消息：普通发送若末尾是本轮触发的 USER 消息则跳过它，
+ * REGENERATE 保留当前用户，末尾是 assistant/tool 时使用最近一条真实用户消息。
+ * 只在首步按 messages 推断一次，结果冻结进 TurnMacroSnapshot 供整轮复用。
+ */
+internal fun resolveIdleDurationReference(
+    messages: List<UIMessage>,
+    generationType: GenerationType?,
+): UIMessage? {
+    val lastReal = messages.indexOfLast { message ->
+        message.role == MessageRole.USER &&
+            !message.isInjectedBlock() &&
+            message.annotations.none { it is UIMessageAnnotation.ExampleMessage }
+    }
+    if (lastReal < 0) return null
+    val lastMeaningful = messages.indexOfLast { message ->
+        message.role != MessageRole.SYSTEM &&
+            !message.isInjectedBlock() &&
+            message.annotations.none { it is UIMessageAnnotation.ExampleMessage }
+    }
+    val currentUserIsTurnTrigger =
+        messages[lastMeaningful].role == MessageRole.USER && generationType != GenerationType.REGENERATE
+    if (!currentUserIsTurnTrigger) return messages[lastReal]
+    return messages.subList(0, lastReal).lastOrNull { message ->
+        message.role == MessageRole.USER &&
+            !message.isInjectedBlock() &&
+            message.annotations.none { it is UIMessageAnnotation.ExampleMessage }
+    }
+}
 
 interface PlaceholderProvider {
     val placeholders: Map<String, PlaceholderInfo>
@@ -325,27 +384,14 @@ object DefaultPlaceholderProvider : PlaceholderProvider {
      * idleDuration 表示距上一轮用户消息的空闲时间。普通发送和主动消息会把本轮触发消息
      * 放进生成列表末尾；这条消息刚创建，不能当作空闲起点。继续/重生成时末尾通常是
      * assistant 或历史节点，不跳过，沿用最近一条真实用户消息。
+     *
+     * 同一轮工具循环的后续步骤末尾会变成 assistant/tool，若每步重新推断会改取当前用户，
+     * 导致同轮 idleDuration 跳变。故本轮冻结快照存在时直接复用首步选定的参考消息
+     * （即使首步判空也保持为空，不再按变化后的 messages 尾部重新推断）。
      */
     internal fun PlaceholderCtx.idleDurationReferenceMessage(): UIMessage? {
-        val lastReal = messages.indexOfLast { message ->
-            message.role == MessageRole.USER &&
-                !message.isInjectedBlock() &&
-                message.annotations.none { it is UIMessageAnnotation.ExampleMessage }
-        }
-        if (lastReal < 0) return null
-        val lastMeaningful = messages.indexOfLast { message ->
-            message.role != MessageRole.SYSTEM &&
-                !message.isInjectedBlock() &&
-                message.annotations.none { it is UIMessageAnnotation.ExampleMessage }
-        }
-        val currentUserIsTurnTrigger =
-            messages[lastMeaningful].role == MessageRole.USER && generationType != GenerationType.REGENERATE
-        if (!currentUserIsTurnTrigger) return messages[lastReal]
-        return messages.subList(0, lastReal).lastOrNull { message ->
-            message.role == MessageRole.USER &&
-                !message.isInjectedBlock() &&
-                message.annotations.none { it is UIMessageAnnotation.ExampleMessage }
-        }
+        turnFrozen?.let { return it.frozenIdleReference }
+        return resolveIdleDurationReference(messages, generationType)
     }
 
     /** 骰子表达式：支持 NdM±K，例如 1d20 / 2d6+3 / 3d6+1d4-2 */
@@ -429,13 +475,16 @@ object PlaceholderTransformer : InputMessageTransformer, KoinComponent {
     private val defaultProvider = DefaultPlaceholderProvider
 
     /**
-     * 按用户轮冻结的宏快照缓存：key = assistantId:conversationId，value = (lastUserMsgId, 快照)。
+     * 按用户轮冻结的宏快照缓存：key = assistantId:conversationId，
+     * value = (lastUserMsgId, generationType, 快照)。
      * agentic 工具循环每步重跑本 transformer，时间/位置敏感宏（{{datetimeformat}}、
      * {{allchatrange}}、{{lastMessage}}、{{lastCharMessage}}）若每步重新取值，
      * 会改写前缀稳定区、打断供应商前缀缓存。首步冻结、整轮复用。
+     * generationType 也纳入缓存身份：同一条用户消息可能先 NORMAL 后 REGENERATE，
+     * 两者对 idleDuration 参考消息的选择不同，不能复用同一快照。
      */
     private val frozenTurnMacros =
-        java.util.concurrent.ConcurrentHashMap<String, Pair<String, TurnMacroSnapshot>>()
+        java.util.concurrent.ConcurrentHashMap<String, Triple<String, GenerationType?, TurnMacroSnapshot>>()
 
     /**
      * 按消息冻结的宏渲染结果：key = assistantId:messageId，
@@ -462,27 +511,19 @@ object PlaceholderTransformer : InputMessageTransformer, KoinComponent {
         // 按用户轮冻结：首步建快照，后续步骤复用（见 frozenTurnMacros 注释）
         val turnKey = "${ctx.assistant.id}:${ctx.conversationId ?: "no-conversation"}"
         val lastUserMsgId = messages.lastOrNull { it.role == MessageRole.USER }?.id?.toString()
-        val cached = frozenTurnMacros[turnKey]?.takeIf { it.first == lastUserMsgId }?.second
+        val cached = frozenTurnMacros[turnKey]
+            ?.takeIf { it.first == lastUserMsgId && it.second == ctx.generationType }
+            ?.third
         val reusedFrozen = cached != null
         val frozen = cached ?: run {
-                val now = java.time.LocalDateTime.now()
-                val aligned = if (ctx.assistant.cacheFriendlyTimeMacros) {
-                    now.minusMinutes((now.minute % 5).toLong()).withSecond(0).withNano(0)
-                } else now
-                val snapshot = TurnMacroSnapshot(
-                    frozenTime = aligned,
-                    frozenLastIndex = messages.lastIndex,
-                    frozenLastCharText = messages.lastOrNull { msg ->
-                        msg.role == MessageRole.ASSISTANT &&
-                            !msg.isInjectedBlock() &&
-                            msg.annotations.none { a -> a is UIMessageAnnotation.ExampleMessage }
-                    }?.let { msg ->
-                        msg.parts.filterIsInstance<UIMessagePart.Text>().joinToString("") { it.text }
-                    } ?: "",
+                val snapshot = buildTurnMacroSnapshot(
+                    messages = messages,
+                    generationType = ctx.generationType,
+                    cacheFriendlyTimeMacros = ctx.assistant.cacheFriendlyTimeMacros,
                 )
                 if (lastUserMsgId != null) {
                     if (frozenTurnMacros.size >= MAX_FROZEN_TURNS) frozenTurnMacros.clear()
-                    frozenTurnMacros[turnKey] = lastUserMsgId to snapshot
+                    frozenTurnMacros[turnKey] = Triple(lastUserMsgId, ctx.generationType, snapshot)
                 }
                 snapshot
             }
