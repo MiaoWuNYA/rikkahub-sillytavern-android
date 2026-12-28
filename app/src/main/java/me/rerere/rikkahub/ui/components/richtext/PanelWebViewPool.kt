@@ -120,6 +120,7 @@ internal object DetachedPanelWebViewCache {
     }
 
     fun parkContainer(key: String, container: FrameLayout, mountState: PanelMountState) {
+        mountState.unbindCallbacks()
         val overflow = mutableListOf<CachedPanelEntry>()
         synchronized(lock) {
             val old = entries.put(key, CachedPanelEntry(key, container, mountState))
