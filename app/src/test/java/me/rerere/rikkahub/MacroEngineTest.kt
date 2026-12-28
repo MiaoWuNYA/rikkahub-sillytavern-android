@@ -602,6 +602,62 @@ class MacroEngineTest {
     }
 
     @Test
+    fun idleDurationUsesPreviousUserMessageWhenCurrentTurnEndsWithUser() {
+        val resolver = DefaultPlaceholderProvider.placeholders.getValue("idleDuration").resolver
+        val now = java.time.LocalDateTime.now()
+        val previousUser = UIMessage.user("previous").copy(
+            createdAt = kotlinx.datetime.LocalDateTime.parse(now.minusHours(5).toString()),
+        )
+        val currentUser = UIMessage.user("current").copy(
+            createdAt = kotlinx.datetime.LocalDateTime.parse(now.toString()),
+        )
+        val c = ctx(messages = listOf(previousUser, UIMessage.assistant("reply"), currentUser))
+        assertTrue(resolver(c).matches(Regex("[4-6] 小时前")))
+    }
+
+    @Test
+    fun idleDurationKeepsLastUserWhenAssistantIsLast() {
+        val resolver = DefaultPlaceholderProvider.placeholders.getValue("idleDuration").resolver
+        val now = java.time.LocalDateTime.now()
+        val previousUser = UIMessage.user("previous").copy(
+            createdAt = kotlinx.datetime.LocalDateTime.parse(now.minusHours(2).toString()),
+        )
+        val latestUser = UIMessage.user("latest").copy(
+            createdAt = kotlinx.datetime.LocalDateTime.parse(now.minusMinutes(45).toString()),
+        )
+        val c = ctx(messages = listOf(previousUser, latestUser, UIMessage.assistant("assistant")))
+
+        assertTrue(resolver(c).matches(Regex("4[0-9] 分钟前")))
+    }
+
+    @Test
+    fun idleDurationKeepsCurrentUserWhenRegenerating() {
+        val resolver = DefaultPlaceholderProvider.placeholders.getValue("idleDuration").resolver
+        val now = java.time.LocalDateTime.now()
+        val previousUser = UIMessage.user("previous").copy(
+            createdAt = kotlinx.datetime.LocalDateTime.parse(now.minusHours(2).toString()),
+        )
+        val currentUser = UIMessage.user("current").copy(
+            createdAt = kotlinx.datetime.LocalDateTime.parse(now.minusMinutes(45).toString()),
+        )
+        val c = ctx(
+            messages = listOf(previousUser, UIMessage.assistant("old reply"), currentUser),
+            generationType = GenerationType.REGENERATE,
+        )
+
+        assertTrue(resolver(c).matches(Regex("4[0-9] 分钟前")))
+    }
+
+    @Test
+    fun idleDurationReturnsEmptyWhenThereIsNoPreviousUserTurn() {
+        val resolver = DefaultPlaceholderProvider.placeholders.getValue("idleDuration").resolver
+        val onlyUser = UIMessage.user("current")
+        val c = ctx(messages = listOf(onlyUser))
+
+        assertEquals("", resolver(c))
+    }
+
+    @Test
     fun timeMacros() {
         val e = engine()
         assertEquals("3小时", e.substitute(

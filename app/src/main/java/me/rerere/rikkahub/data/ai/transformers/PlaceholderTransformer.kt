@@ -210,7 +210,7 @@ object DefaultPlaceholderProvider : PlaceholderProvider {
         }
 
         placeholder("idleDuration", { Text(stringResource(R.string.placeholder_idle_duration)) }) {
-            val lastUser = it.lastRealMessage(MessageRole.USER) ?: return@placeholder ""
+            val lastUser = it.idleDurationReferenceMessage() ?: return@placeholder ""
             val instant = lastUser.createdAt.toInstant(KtzTimeZone.currentSystemDefault())
             // 缓存友好模式：取值对齐 5 分钟边界，避免每分钟变化打断前缀缓存
             val now = if (it.assistant.cacheFriendlyTimeMacros) {
@@ -320,6 +320,33 @@ object DefaultPlaceholderProvider : PlaceholderProvider {
             !m.isInjectedBlock() &&
                 m.annotations.none { a -> a is UIMessageAnnotation.ExampleMessage }
         }
+
+    /**
+     * idleDuration 表示距上一轮用户消息的空闲时间。普通发送和主动消息会把本轮触发消息
+     * 放进生成列表末尾；这条消息刚创建，不能当作空闲起点。继续/重生成时末尾通常是
+     * assistant 或历史节点，不跳过，沿用最近一条真实用户消息。
+     */
+    internal fun PlaceholderCtx.idleDurationReferenceMessage(): UIMessage? {
+        val lastReal = messages.indexOfLast { message ->
+            message.role == MessageRole.USER &&
+                !message.isInjectedBlock() &&
+                message.annotations.none { it is UIMessageAnnotation.ExampleMessage }
+        }
+        if (lastReal < 0) return null
+        val lastMeaningful = messages.indexOfLast { message ->
+            message.role != MessageRole.SYSTEM &&
+                !message.isInjectedBlock() &&
+                message.annotations.none { it is UIMessageAnnotation.ExampleMessage }
+        }
+        val currentUserIsTurnTrigger =
+            messages[lastMeaningful].role == MessageRole.USER && generationType != GenerationType.REGENERATE
+        if (!currentUserIsTurnTrigger) return messages[lastReal]
+        return messages.subList(0, lastReal).lastOrNull { message ->
+            message.role == MessageRole.USER &&
+                !message.isInjectedBlock() &&
+                message.annotations.none { it is UIMessageAnnotation.ExampleMessage }
+        }
+    }
 
     /** 骰子表达式：支持 NdM±K，例如 1d20 / 2d6+3 / 3d6+1d4-2 */
     internal fun rollDice(expr: String): String? {
