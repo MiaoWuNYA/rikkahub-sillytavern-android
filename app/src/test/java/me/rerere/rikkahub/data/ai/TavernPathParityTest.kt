@@ -119,6 +119,26 @@ class TavernPathParityTest {
     }
 
     @Test
+    fun `step tool declarations and dispatch share tavern-filtered lazy definitions`() {
+        assertTrue(
+            "懒加载必须从已裁剪的 toolsInternal 构造，不能回到原始 tools",
+            source.contains("lazyToolsFor(conversationId, toolsInternal)"),
+        )
+        assertTrue(
+            "酒馆模式关闭保留工具时必须跳过懒加载合成并提供空列表",
+            Regex("""enableTavernMode &&\s*!settings\.huadengSettings\.tavernModeKeepTools\s*\)\s*\{\s*emptyList\(\)""").containsMatchIn(source),
+        )
+        assertTrue(
+            "审批定义必须按本轮实际下发的工具查找",
+            source.contains("val toolDef = stepToolDefs.find { it.name == tool.toolName }"),
+        )
+        assertTrue(
+            "并行与串行执行都必须使用本轮下发的工具列表",
+            Regex("""executeToolCall\(tool, stepToolDefs, json\)""").findAll(source).count() >= 2,
+        )
+    }
+
+    @Test
     fun `memory tools survive tavern mode when tools are kept`() {
         // 酒馆模式在公共叠加点收窄工具面：保留工具时只留白名单，
         // 不保留时整组清空。记忆工具在白名单里——此前被剔除，酒馆模式下

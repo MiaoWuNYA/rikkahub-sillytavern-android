@@ -338,7 +338,6 @@ class GenerationLoop(
             }
         )
     }
-    val statusTrackedTools = trackStatus(toolsInternal)
     // ── 预构建：system 消息列表（循环不变，移到外面）──
     val prebuiltSystemMessages = buildCachedSystemPrompt(assistant, settings, messages, memories ?: emptyList(), conversationSystemPrompt, tools, model, context, conversationRepo)
 
@@ -384,7 +383,17 @@ class GenerationLoop(
 
     for (stepIndex in 0 until maxSteps) {
             Log.i(TAG, "streamText: start step #$stepIndex (${model.id})")
-            val stepTools = trackStatus(lazyToolsFor(conversationId, tools))
+            // 工具声明、审批定义与执行查找必须来自同一份本轮有效列表。
+            // 酒馆模式关闭保留工具时直接为空，不能由懒加载逻辑再合成 load_tools。
+            val stepToolDefs = if (
+                settings.huadengSettings.enableTavernMode &&
+                !settings.huadengSettings.tavernModeKeepTools
+            ) {
+                emptyList()
+            } else {
+                lazyToolsFor(conversationId, toolsInternal)
+            }
+            val stepTools = trackStatus(stepToolDefs)
 
             // Check if we have tool calls ready to continue after user interaction.
             val pendingTools = messages.lastOrNull()?.getTools()?.filter {
@@ -475,7 +484,7 @@ class GenerationLoop(
                 // 仅在没有真实 tool call 时触发，对正常模型零开销
                 if (toolCalls.isEmpty()) {
                     val textContent = messages.last().parts.filterIsInstance<UIMessagePart.Text>().joinToString("") { it.text }
-                    val dsmlCalls = parseDsmlToolCalls(textContent, toolsInternal.mapTo(HashSet()) { it.name })
+                    val dsmlCalls = parseDsmlToolCalls(textContent, stepToolDefs.mapTo(HashSet()) { it.name })
                     if (dsmlCalls.isNotEmpty()) {
                         Log.w(TAG, "Parsed ${dsmlCalls.size} DSML tool calls from text output")
                         // 把文本中的 DSML 标记替换为干净的说明，保留其余正文
@@ -533,7 +542,7 @@ class GenerationLoop(
                 // Check for tools that need approval
                 var hasPendingApproval = false
                 val updatedTools = uniqueTools.map { tool ->
-                    val toolDef = statusTrackedTools.find { it.name == tool.toolName }
+                    val toolDef = stepToolDefs.find { it.name == tool.toolName }
                     when {
                         // 后台生成没有界面可以回答：HITL 工具直接拒掉并回一条理由，
                         // 让模型自己继续，而不是把整轮挂死。
@@ -626,7 +635,7 @@ class GenerationLoop(
                         async {
                             tool to runCatching {
                                 kotlinx.coroutines.withTimeout(assistant.toolExecTimeout * 1000L) {
-                                    executeToolCall(tool, toolsInternal, json)
+                                    executeToolCall(tool, stepToolDefs, json)
                                 }
                             }
                         }
@@ -641,7 +650,7 @@ class GenerationLoop(
                 toolsToProcess.forEach { tool ->
                     val result = runCatching {
                         kotlinx.coroutines.withTimeout(assistant.toolExecTimeout * 1000L) {
-                            executeToolCall(tool, toolsInternal, json)
+                            executeToolCall(tool, stepToolDefs, json)
                         }
                     }
                     addToolResult(executedTools, tool, truncateToolResult(result), json)
