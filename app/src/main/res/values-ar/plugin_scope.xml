@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugin_scope_title">المساعدون وبطاقات الشخصيات</string>
+    <string name="plugin_scope_master">تفعيل الإضافة</string>
+    <string name="plugin_scope_hint">يتحكم المفتاح الرئيسي في الإضافة بأكملها. ينطبق التحديد أدناه على الأدوات والمطالبات وقواعد التعبيرات النمطية والبرامج النصية والأنماط وأزرار الرسائل والتطبيقات المصغّرة. يظل المزوّدون وتصحيحات الإعدادات وبيانات الإضافة مشتركة على مستوى التطبيق.</string>
+    <string name="plugin_scope_all">جميع المساعدين وبطاقات الشخصيات</string>
+    <string name="plugin_scope_only">التفعيل للعناصر المحددة فقط</string>
+    <string name="plugin_scope_except">التفعيل للجميع باستثناء العناصر المحددة</string>
+    <string name="plugin_scope_only_count">مفعّلة للعناصر المحددة فقط (%1$d)</string>
+    <string name="plugin_scope_except_count">مفعّلة للجميع باستثناء العناصر المحددة (%1$d)</string>
+    <string name="plugin_scope_search">البحث باسم المساعد أو بطاقة الشخصية</string>
+    <string name="plugin_scope_assistant">مساعد · %1$s</string>
+    <string name="plugin_scope_card">بطاقة شخصية · %1$s</string>
+    <string name="plugin_scope_clear">إلغاء التحديد</string>
+    <string name="plugin_scope_empty">لم يتم العثور على مساعدين أو بطاقات شخصيات مطابقة</string>
+    <string name="plugin_scope_error">تعذّر حفظ التحديد. حاول مرة أخرى.</string>
+    <string name="plugin_scope_unavailable">هذا التطبيق المصغّر غير متاح للمساعد الحالي أو بطاقة الشخصية الحالية. تحقّق من إعدادات الإضافة.</string>
+    <string name="plugin_empty_title">لا توجد إضافات مثبّتة</string>
+    <string name="plugin_empty_hint">اختر ملف ZIP يحتوي على %1$s وبرنامج بدء التشغيل. لا يمكن استيراد ملف JSON بمفرده.</string>
+    <string name="plugin_empty_import">استيراد إضافة من ملف ZIP</string>
+    <string name="plugin_empty_directory">موقع التثبيت: مساحة التخزين المشتركة\u2066/%1$s/&lt;معرّف الإضافة&gt;/\u2069</string>
+</resources>

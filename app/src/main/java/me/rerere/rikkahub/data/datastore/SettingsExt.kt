@@ -87,6 +87,10 @@ fun Settings.getAssistantById(id: Uuid): Assistant? {
 fun Settings.getQuickMessagesOfAssistant(assistant: Assistant) =
     quickMessages.filter { it.id in assistant.quickMessageIds }
 
+/** 按助手范围解析当前生效的全局正则（含受作用域约束的插件正则）。 */
+fun Settings.globalRegexesOf(assistant: Assistant?): List<AssistantRegex> =
+    globalRegexesFor(assistant?.id)
+
 /** 该消息实际生效的全部正则：角色卡自身的 + 全局（酒馆预设导入的脚本等）。 */
 fun Settings.allRegexesOf(assistant: Assistant?): List<AssistantRegex> =
     assistant?.regexes.orEmpty() + globalRegexes

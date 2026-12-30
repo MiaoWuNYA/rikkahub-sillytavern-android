@@ -15,7 +15,9 @@ import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.plugin.data.PluginDataStore
 import me.rerere.rikkahub.plugin.model.PluginInfo
+import me.rerere.rikkahub.plugin.model.PluginScope
 import okhttp3.OkHttpClient
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import kotlin.uuid.Uuid
 
@@ -55,12 +57,13 @@ class PluginLoader(
     }.asCoroutineDispatcher()
 
     // 已加载的插件缓存
-    private val loadedPlugins = mutableMapOf<String, LoadedPlugin>()
+    private val loadedPlugins = ConcurrentHashMap<String, LoadedPlugin>()
 
     /**
      * 加载插件
      */
     suspend fun loadPlugin(pluginInfo: PluginInfo): Result<LoadedPlugin> = withContext(pluginDispatcher) {
+        var pendingSandbox: PluginSandbox? = null
         try {
             if (loadedPlugins.containsKey(pluginInfo.manifest.id)) {
                 doUnloadPlugin(pluginInfo.manifest.id)
@@ -70,17 +73,19 @@ class PluginLoader(
                 return@withContext Result.failure(IllegalStateException("Plugin is disabled"))
             }
 
-            val entryFile = pluginInfo.getEntryFile()
-            if (pluginInfo.manifest.entry.isNotBlank() && !entryFile.exists()) {
-                return@withContext Result.failure(
-                    IllegalStateException("Entry file not found: ${pluginInfo.manifest.entry}")
-                )
+            val entryFile = pluginInfo.getEntryFile().canonicalFile
+            if (pluginInfo.manifest.entry.isNotBlank()) {
+                require(entryFile.path.startsWith(pluginInfo.directory.canonicalPath + java.io.File.separator)) {
+                    "入口路径越出插件目录: ${pluginInfo.manifest.entry}"
+                }
+                check(entryFile.isFile) { "Entry file not found: ${pluginInfo.manifest.entry}" }
             }
 
             // 为此插件创建独立的 PluginDataStore，并注入沙箱
             val dataStore = PluginDataStore(context, pluginInfo.manifest.id)
 
             val sandbox = PluginSandbox(okHttpClient, dataStore)
+            pendingSandbox = sandbox
             sandbox.allowedHosts = pluginInfo.manifest.allowedHosts
             sandbox.initialize()
 
@@ -114,6 +119,7 @@ class PluginLoader(
             loadedPlugins[pluginInfo.manifest.id] = loadedPlugin
             Result.success(loadedPlugin)
         } catch (e: Exception) {
+            runCatching { pendingSandbox?.destroy() }
             Log.e(TAG, "Failed to load plugin ${pluginInfo.manifest.id}", e)
             Result.failure(e)
         }
@@ -171,14 +177,16 @@ class PluginLoader(
     // 前缀，乱序会打断供应商的前缀缓存）
     fun getAllLoadedPlugins(): List<LoadedPlugin> = loadedPlugins.values.sortedBy { it.info.manifest.id }
 
-    fun getEnabledPlugins(): List<LoadedPlugin> = loadedPlugins.values
-        .filter { it.info.isEnabled }
-        .sortedBy { it.info.manifest.id }
+    internal fun updateScope(pluginId: String, scope: PluginScope) {
+        loadedPlugins.computeIfPresent(pluginId) { _, plugin -> plugin.copy(info = plugin.info.copy(scope = scope)) }
+    }
+
+    fun getEnabledPlugins(assistantId: Uuid): List<LoadedPlugin> = loadedPlugins.values.enabledFor(assistantId)
 
     /**
      * 调用插件工具（带超时保护）
      */
-    suspend fun callTool(pluginId: String, toolName: String, params: JsonElement): Result<JsonElement> {
+    suspend fun callTool(pluginId: String, toolName: String, params: JsonElement, assistantId: Uuid): Result<JsonElement> {
         return withContext(Dispatchers.Default) {
             val result: Result<JsonElement>? = withTimeoutOrNull(TOOL_TIMEOUT_MS) {
                 withContext(pluginDispatcher) {
@@ -187,6 +195,10 @@ class PluginLoader(
                             IllegalStateException("Plugin not loaded: $pluginId")
                         )
 
+                    // 工具列表可能已经发给模型；排到 QuickJS 线程后按最新范围再校验一次。
+                    if (!plugin.info.isActiveFor(assistantId)) {
+                        return@withContext Result.failure<JsonElement>(IllegalStateException("Plugin disabled for this assistant"))
+                    }
                     if (!plugin.hasTool(toolName)) {
                         return@withContext Result.failure<JsonElement>(
                             IllegalArgumentException("Tool not found: $toolName")

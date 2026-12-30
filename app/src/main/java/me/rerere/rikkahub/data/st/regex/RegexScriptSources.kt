@@ -41,7 +41,7 @@ fun mergeActiveRegexScripts(
     }
     val flatPresetScripts = presetScriptsByGroup.values.flatten()
     return mergeRegexScripts(
-        global = global ?: settings.globalRegexScripts(),
+        global = global ?: settings.globalRegexScripts(assistant),
         card = parseCardRegexScripts(cardExtensionsObject(assistant)),
         preset = flatPresetScripts,
         presetByGroup = presetScriptsByGroup,

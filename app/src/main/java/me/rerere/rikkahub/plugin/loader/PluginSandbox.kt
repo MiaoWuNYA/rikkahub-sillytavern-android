@@ -825,11 +825,17 @@ var image = {
             code = awaitRegex.replace(code, "")
         }
 
-        jsContext.evaluate(code, file.name)
+        try {
+            jsContext.evaluate(code, file.name)
+        } catch (e: Exception) {
+            throw IllegalArgumentException(pluginScriptError(file.name, code, e.message ?: e.javaClass.simpleName), e)
+        }
 
         // 收集 exports 的函数名
         try {
-            val keysResult = jsContext.evaluate("JSON.stringify(Object.keys(exports))")
+            val keysResult = jsContext.evaluate(
+                "JSON.stringify(Object.keys(exports).filter(function(k) { return typeof exports[k] === 'function'; }))"
+            )
             when (keysResult) {
                 is String -> {
                     try {
@@ -854,7 +860,7 @@ var image = {
                 }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to get Object.keys(exports)", e)
+            throw IllegalArgumentException("读取 exports 失败，请使用 exports.name = function(args) { ... };", e)
         }
 
         Log.d(TAG, "Exported functions: $exportedFunctionNames")
@@ -868,7 +874,7 @@ var image = {
         val jsContext = quickJSContext ?: throw IllegalStateException("Sandbox not initialized")
 
         if (!exportedFunctionNames.contains(name)) {
-            throw IllegalArgumentException("Function '$name' not found in exports. Available: $exportedFunctionNames")
+            throw IllegalArgumentException("未找到函数 '$name'，请使用 exports.$name = function(args) { ... }; 已导出: $exportedFunctionNames")
         }
 
         Log.d(TAG, "Calling function: $name with params: $params")
@@ -879,7 +885,7 @@ var image = {
             val callCode = """
 (function() {
     try {
-        var __ret = exports['$name']($paramsJson);
+        var __ret = exports[${escapeJson(name)}]($paramsJson);
         if (__ret && typeof __ret.then === 'function') {
             var __resolved = null;
             var __rejected = null;
@@ -950,4 +956,11 @@ var image = {
         quickJSContext = null
         Log.d(TAG, "Sandbox destroyed")
     }
+}
+
+internal fun pluginScriptError(file: String, source: String, reason: String): String {
+    val hint = if (Regex("""\b(?:export|import)\b|\bmodule\s*\.\s*exports\b""").containsMatchIn(source)) {
+        "；插件入口不支持 ES 模块或 module.exports，请使用 exports.name = function(args) { ... };"
+    } else ""
+    return "$file: $reason$hint"
 }

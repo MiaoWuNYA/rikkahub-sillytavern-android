@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugin_scope_title">적용할 어시스턴트 및 캐릭터 카드</string>
+    <string name="plugin_scope_master">플러그인 사용</string>
+    <string name="plugin_scope_hint">기본 스위치를 끄면 플러그인 전체가 비활성화됩니다. 아래에서 선택한 범위는 도구, 프롬프트, 정규식 규칙, 스크립트, 스타일, 메시지 버튼, 미니 앱에 적용됩니다. 제공자, 설정 패치, 플러그인 데이터는 계속 앱 전체에서 공유됩니다.</string>
+    <string name="plugin_scope_all">모든 어시스턴트 및 캐릭터 카드</string>
+    <string name="plugin_scope_only">선택한 항목에서만 사용</string>
+    <string name="plugin_scope_except">선택한 항목을 제외하고 모두 사용</string>
+    <string name="plugin_scope_only_count">선택한 %1$d개 항목에서만 사용</string>
+    <string name="plugin_scope_except_count">선택한 %1$d개 항목을 제외하고 모두 사용</string>
+    <string name="plugin_scope_search">어시스턴트 또는 카드 이름으로 검색</string>
+    <string name="plugin_scope_assistant">어시스턴트 · %1$s</string>
+    <string name="plugin_scope_card">캐릭터 카드 · %1$s</string>
+    <string name="plugin_scope_clear">선택 해제</string>
+    <string name="plugin_scope_empty">일치하는 어시스턴트나 캐릭터 카드가 없습니다</string>
+    <string name="plugin_scope_error">선택 내용을 저장하지 못했습니다. 다시 시도해 주세요.</string>
+    <string name="plugin_scope_unavailable">현재 어시스턴트 또는 캐릭터 카드에서는 이 미니 앱을 사용할 수 없습니다. 플러그인 설정을 확인하세요.</string>
+    <string name="plugin_empty_title">설치된 플러그인이 없습니다</string>
+    <string name="plugin_empty_hint">%1$s 및 시작 스크립트가 포함된 ZIP 파일을 선택하세요. JSON 파일만으로는 가져올 수 없습니다.</string>
+    <string name="plugin_empty_import">플러그인 ZIP 가져오기</string>
+    <string name="plugin_empty_directory">설치 위치: 공유 저장소/%1$s/&lt;플러그인 ID&gt;/</string>
+</resources>

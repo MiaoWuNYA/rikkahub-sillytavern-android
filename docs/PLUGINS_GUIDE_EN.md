@@ -1,53 +1,28 @@
-# RikkaHub Plus Plugin Development Guide
+# Lantern Plugin Development Guide
 
-> This is the English translation of [PLUGINS_GUIDE.md](PLUGINS_GUIDE.md).
+[中文版](PLUGINS_GUIDE.md) · Lantern's plugin system is derived from orangechat/Tumin (AGPL-3.0). This guide covers the native plugin format in the current Android client.
 
-> This guide is derived from the orangechat/Tumin plugin system (AGPL-3.0), trimmed to match the RikkaHub Plus implementation:
-> declarative UI pages (`ui`), WebView custom pages (`customPage`/`customPageWebView`), event hooks (`hooks`), and prompt-template injection (`promptTemplate`) are not supported.
-> Tool-style plugins (`tools` + `config`) are fully functional.
+## 1. Build your first tool plugin
 
-> This document targets plugin developers and explains how to write, package, and install plugins for RikkaHub Plus.
-
----
-
-## 1. Quick Start
-
-### 1.1 What Is a Plugin
-
-A plugin is a **ZIP archive** containing:
-
-```
-my-plugin.zip
-├── manifest.json      ← plugin metadata (required)
-└── main.js            ← entry script (required)
-```
-
-To install, pick the file via "Settings → Plugins → Import ZIP", and the app automatically extracts and loads it.
-
-### 1.2 Hello World
+This plugin greets someone by name and keeps a running count. Create two UTF-8 files in an empty directory. `manifest.json` tells the model what the tool does, and `main.js` implements it.
 
 **manifest.json**
 
 ```json
 {
   "id": "com.example.hello",
-  "name": "Hello plugin",
-  "description": "A minimal example plugin",
+  "name": "Greeting Assistant",
+  "description": "Greet someone by name and count the greetings.",
   "version": "1.0.0",
-  "author": "Your name",
+  "author": "Example Author",
   "icon": "👋",
   "entry": "main.js",
   "tools": [
     {
       "name": "say_hello",
-      "description": "Greet the user",
+      "description": "Greet the named person and return the greeting and the total count.",
       "parameters": [
-        {
-          "name": "name",
-          "type": "string",
-          "description": "The user's name",
-          "required": true
-        }
+        { "name": "name", "type": "string", "description": "Name to use", "required": true }
       ]
     }
   ]
@@ -57,580 +32,305 @@ To install, pick the file via "Settings → Plugins → Import ZIP", and the app
 **main.js**
 
 ```javascript
-function say_hello(params) {
-  var name = params.name || "stranger";
-  return {
-    success: true,
-    greeting: "Hello, " + name + "!"
-  };
-}
-
-exports.say_hello = say_hello;
+exports.say_hello = function (params) {
+  const greeting = config.greeting || "Hello";
+  const count = Number(dataStore.get("hello.count") || "0") + 1;
+  dataStore.set("hello.count", String(count));
+  return { greeting: greeting + ", " + (params.name || "friend") + "!", count: count };
+};
 ```
 
-Once these two files are packed into a ZIP and imported, the AI can call the `say_hello` tool.
+Run this command in the directory containing both files:
 
----
+```bash
+zip hello.zip manifest.json main.js
+```
 
-## 2. manifest.json Field Reference
+1. Open **Settings → Tavern Features → Extension Management → Plugins**. If Android asks for storage permission, Lantern uses **All files access** to manage plugins in shared storage.
+2. Tap **Import plugin ZIP** or **+** beside **Ungrouped Plugins**. Choose `hello.zip`, review the declared tools and network hosts, then tap **Install**. Check that the plugin is enabled and has no load error.
+3. Choose a model that supports tool calls. Ask it to “Use Greeting Assistant to greet Alex.” With an empty store, the first call for Alex should return `{"greeting":"Hello, Alex!","count":1}`. The model decides whether to call the tool and how to present the result.
 
-| Field | Type | Required | Description |
-|------|------|------|------|
-| `id` | string | ✅ | Unique plugin identifier; reverse-domain format recommended, e.g. `com.example.plugin.name` |
-| `name` | string | ✅ | Display name |
-| `description` | string | ✅ | One-line description |
-| `version` | string | ✅ | Version string, e.g. `1.0.0` |
-| `author` | string | ✅ | Author name |
-| `icon` | string | ✅ | Icon; an Emoji (e.g. `🌤️`) or a URL |
-| `entry` | string | ✅ | Entry file path, relative to the plugin root, e.g. `main.js` |
-| `detailCard` | string | ❌ | Name of the exported function for the detail-page data card, see 4.10 |
-| `tools` | array | ❌ | Tools registered with the AI |
-| `config` | array | ❌ | User configuration items; after installation a settings form appears on the plugin detail page |
-| `permissions` | array | ❌ | Plugin permission declarations; currently `ai_chat` and `disable_native_selection` are supported |
-| `allowedHosts` | array | ❌ | Network domain allowlist. Empty array = all network requests denied. `*` = allow all (not recommended) |
-| `hooks` | array | ❌ | Event hooks, e.g. listening to message send/receive, daily scheduled runs |
-| `promptTemplate` | string | ❌ | Template injected into the AI system prompt, teaching the AI how to use the plugin |
-| `customPage` | string | ❌ | Built-in page identifier, e.g. `"memory_bank"` |
-| `customPageWebView` | object | ❌ | WebView custom page configuration, `{ "entry": "ui/index.html" }` |
-| `ui` | object | ❌ | Declarative UI definition, rendered as a native Compose interface |
+Package one plugin per ZIP. Lantern looks for `manifest.json` at the root, then one directory below it. All plugin paths are relative to the directory containing the manifest. Include every referenced file and preserve its relative path.
 
-### 2.1 tools Tool Definition
+**The remaining JSON examples are manifest fragments.** Merge their fields into the root object above. Append entries to existing arrays as needed. If you already imported the sample, see [Updates and hot reload](#7-updates-and-hot-reload) before testing changes.
+
+## 2. Manifest and permissions
+
+### 2.1 Field reference
+
+The native manifest requires six strings: `id`, `name`, `description`, `version`, `author`, and `icon`. Use a stable reverse-domain ID such as `com.example.hello` and an emoji for the icon. The ID cannot be blank, equal to `.`, or contain a path separator, a null character, or `..`.
+
+All other fields are optional:
+
+| Field | Type | Purpose |
+| --- | --- | --- |
+| `entry` | string | QuickJS script inside the plugin directory. Supply it for tools or a detail card. A plugin with only mini apps, frontend files, or manifest declarations can omit it. |
+| `tools` | array | Tools and parameters exposed to the model. |
+| `detailCard` | string | Name of the exported function that supplies the card on the plugin details page. |
+| `config` | array | User settings on the plugin details page. |
+| `allowedHosts` | string array | Hosts that QuickJS `fetch` and `http.*` may contact. |
+| `systemPrompt` | string | Main plugin instructions, inline or in a file. |
+| `sections` | array | Optional prompt sections controlled by configuration switches. |
+| `injections` | array | Additional prompt text. See section 5.1 for how Lantern combines these fields. |
+| `providers` | array or string | Provider definitions, or a `file:` or `enc:` reference to a JSON array. Each provider needs `id`, `name`, and `baseUrl`. Each item in `models` needs `modelId`. |
+| `settings` | array | App settings patches. Each needs a supported `path` and a `value`; `label` is optional. |
+| `regexes` | array | Regular expressions for user and assistant messages. Each needs `findRegex`; optional fields are `name`, `replaceString`, `promptOnly`, and `visualOnly`. |
+| `frontend` | object | Local scripts and styles for chat cards. |
+| `miniApps` | array | Standalone HTML pages in the chat sidebar. |
+| `messageActions` | array | Buttons at the end of a conversation. |
+
+The scanner ignores unknown fields. Older examples may use `hooks`, `hookConfigs`, `promptTemplate`, `customPage`, `customPageWebView`, or `ui`. These fields have no effect, even if the ZIP imports successfully.
+
+### 2.2 Permissions and trust
+
+- **Review plugins before importing them.** New plugins are enabled by default. Plugin tools return `false` from `needsApproval`, so design them to run without a confirmation prompt on each call. Check the source, scripts, network access, prompts, providers, and settings patches. The import preview shows the plugin's own declarations.
+- The native manifest has no `permissions` mechanism. Declaring `ai_chat` or `disable_native_selection` grants no capabilities. QuickJS has no built-in `memoryBank` or `musicPlayer`, and mini apps have no `Bridge.callAI`.
+- `allowedHosts` defaults to `[]`, which blocks sandbox requests. Use hostnames without a scheme, port, or path. `example.org` also matches its subdomains. `["*"]` allows every host. List only the hosts your plugin needs.
+- The sandbox checks the URL passed to the request. Redirects may proceed without another allowlist check. The list does not govern WebView traffic or provider connections. Keep keys, cookies, and complete configuration objects out of logs, prompts, and tool results.
+
+### 2.3 Assistants and character cards
+
+Open the plugin details and choose **Assistants and character cards**. You can enable the plugin for everyone, only for selected entries, or for everyone except selected entries. Existing installations default to everyone. The main switch overrides the selection. Each entry uses the assistant ID, so cards with identical names can have different settings.
+
+This selection covers chat tools, prompts, regex rules, frontend scripts and styles, message buttons, and mini apps. Providers, settings patches, and plugin storage remain app-wide. Use separate storage keys if your plugin needs to keep character data apart. The selection stays with the user and is omitted from exported plugin packages.
+
+Native Lantern backups preserve these selections by plugin ID. Restoring an older backup keeps existing local restrictions. Upstream-compatible exports omit the selections.
+
+## 3. QuickJS entry script and exports
+
+### 3.1 How tool calls work
+
+Lantern injects `config` and the built-in APIs, evaluates the single script named by `entry`, then collects enumerable functions on `exports`. Bundle multiple source files into one plain script before packaging. The entry script cannot use ES module `import` or `export`, Node.js `require()`, or `module.exports`.
+
+1. **Declare the tool.** Each `tools` item needs `name` and `description`. The optional `parameters` array contains objects with `name`, `type`, optional `description`, and optional `required` (default `false`). Common types are `string`, `number`, `integer`, `boolean`, `object`, and `array`. The generated schema uses strings for array items and leaves object properties unspecified.
+2. **Match the export.** `tools[].name` must exactly match a key on `exports`. An export alone does not register a model tool. A declaration without a matching export can still appear in the tool list, but the loader logs a warning and the call fails.
+3. **Use the original name in JavaScript.** Lantern generates the model-facing name with a `plugin_` prefix, the normalized plugin ID, and the normalized tool name. If normalization changes the ID, Lantern appends a six-character hash to the ID. The full name is limited to 64 characters. Keep names short and distinct after normalization and truncation.
+4. **Return a value synchronously.** The function receives one argument object. Return a value that `JSON.stringify` can serialize. Lantern sends the result to the model as JSON text, so you can return an object directly. A thrown JavaScript exception becomes an object with `success: false` and an `error` message.
+
+QuickJS supports `const` and `let`. The loader rewrites `async function` and strips `await` using text replacement. It cannot reliably wait for a Promise. Write synchronous functions and bound the work they do. All plugins share one QuickJS thread. The host applies a 30-second coroutine timeout to tool calls, but it cannot interrupt a synchronous infinite loop.
+
+### 3.2 Detail card
+
+Add this field to the manifest:
 
 ```json
-{
-  "name": "tool function name (used when the AI calls it)",
-  "description": "functionality description the AI sees",
-  "parameters": [
-    {
-      "name": "parameter name",
-      "type": "string | number | integer | boolean | object | array",
-      "description": "parameter description",
-      "required": false
-    }
-  ]
-}
+{ "detailCard": "hello_summary" }
 ```
 
-The tool function name must exactly match the function name exported as `exports.xxx` in `main.js`.
+Append the following export to `main.js`. The details page calls it by name, so you can leave it out of `tools`.
 
-### 2.2 config Configuration Items
+```javascript
+exports.hello_summary = function () {
+  return {
+    title: "Greeting Assistant",
+    items: [{ label: "Total greetings", value: dataStore.get("hello.count") || "0" }],
+    note: "Each greeting adds one to the count."
+  };
+};
+```
+
+Lantern requests the card when the details page opens. Supply a nonblank `title` and at least one of the following: an `items` entry with a nonblank `label` or `value`, or a nonblank `note`. A title alone leaves the card hidden. The host applies an 8-second coroutine timeout, so read local data and keep network requests out of the card function.
+
+## 4. Sandbox APIs
+
+### 4.1 User settings: `config`
 
 ```json
 {
   "config": [
-    {
-      "name": "api_key",
-      "type": "string",
-      "label": "API Key",
-      "description": "Your API key",
-      "required": true,
-      "placeholder": "sk-..."
-    },
-    {
-      "name": "enabled",
-      "type": "boolean",
-      "label": "Enable feature",
-      "default": true
-    },
-    {
-      "name": "model",
-      "type": "model",
-      "label": "Choose a model",
-      "description": "Model used for AI calls"
-    }
+    { "name": "greeting", "type": "string", "label": "Greeting", "default": "Hello" },
+    { "name": "enable_tips", "type": "boolean", "label": "Include naming tips", "default": false }
   ]
 }
 ```
 
-Supported `type` values: `string`, `number`, `boolean`, `select`, `password`, `model`.
+Each field needs `name`, `type`, and `label`. Optional fields are `description`, `placeholder`, `required`, `default`, and `options`. For `select`, give `options` an array of objects with string `value` and `label` fields. The details page also has dedicated controls for `boolean`, `password`, and `model`. Both `string` and `number` use text inputs. Convert and validate numbers before using them.
 
-Config values are injected at runtime as the global variable `config`, e.g. `config.api_key`.
+QuickJS receives saved values in the global `config` object. The details page can display a default before the user saves anything. The sample uses `config.greeting || "Hello"` to handle that case. Change **Greeting** to `Hi` and call the tool again to see the new greeting.
 
-### 2.3 hooks Event Hooks
+**Selecting a model can give a plugin the provider's API key.** Use this field only with trusted plugins. A `model` field stores the selected model's UUID. For a field named `chat_model`, a successful lookup of the model and provider gives QuickJS three separate properties:
 
-```json
-{
-  "hooks": [
-    { "event": "message_sent", "handler": "onMessageSent" },
-    { "event": "message_received", "handler": "onMessageReceived" },
-    { "event": "daily_cron", "handler": "onDailyCron", "schedule": "0 3 * * *" }
-  ]
-}
-```
+| Property | Value |
+| --- | --- |
+| `config.chat_model` | Provider's model ID |
+| `config.chat_model_base_url` | Provider's base URL |
+| `config.chat_model_api_key` | Provider's API key |
 
-| Event | Trigger timing | event payload |
-|------|---------|-----------|
-| `message_sent` | User sent a message, it is persisted, before the AI replies | `{ assistant_id, conversation_id, message, role: "user", timestamp }` |
-| `message_received` | AI reply generated and persisted | `{ assistant_id, conversation_id, message, role: "assistant", timestamp }` |
-| `daily_cron` | Fired on a daily schedule (default 03:00) | `{ timestamp, date, hour, minute }` |
+For subscription accounts or unresolved selections, the saved value remains unchanged and Lantern skips the extra fields. Selecting a model does not initiate an AI request.
 
-> ⚠️ All hooks run serially on a single thread; a hook that exceeds 16.5 seconds is skipped.
+### 4.2 Persistent storage: `dataStore`
 
----
-
-## 3. Writing main.js
-
-### 3.1 Runtime Environment
-
-- **Engine**: QuickJS (ES5 subset)
-- **Forbidden**: `let`, `const`, arrow functions `=>`, template literals `` ` ``, `async/await`, `Promise`
-- **Required**: declare variables with `var`, define functions with classic `function`, concatenate strings with `+`
-
-### 3.2 Module Exports
-
-Export tool functions through the `exports` object:
+Each plugin has its own persistent string key-value store, shared with its mini apps. `get` returns `null` for a missing key. Encode and decode objects and arrays explicitly:
 
 ```javascript
-function my_tool(params) {
-  // ...
-}
-exports.my_tool = my_tool;
+dataStore.set("prefs:display", JSON.stringify({ compact: true }));
+const prefs = JSON.parse(dataStore.get("prefs:display") || "{}");
+const keys = dataStore.list("prefs:"); // Omit the prefix to list all keys.
+dataStore.del("prefs:display");
 ```
 
-Only functions on `exports` are recognized by the AI as available tools.
+### 4.3 Synchronous requests: `fetch`
 
-### 3.3 Return Value Format
-
-A tool function returns a **plain object**; the app serializes it to JSON and shows it to the AI:
+For this example, add `"allowedHosts": ["example.org"]` to the manifest. To expose the function to the model, append `{"name":"check_site","description":"Check the example site's HTTP status."}` to `tools`.
 
 ```javascript
-return {
-  success: true,
-  data: "...",
-  error: null   // fill in the error message on failure
+exports.check_site = function () {
+  try {
+    const response = fetch("https://example.org/", { method: "GET" });
+    return { ok: response.ok, status: response.status };
+  } catch (error) {
+    return { ok: false, error: String(error) };
+  }
 };
 ```
 
----
+`fetch(url, options)` supports `GET` (default), `POST`, `PUT`, and `DELETE`. Options include `method`, a `headers` object, and a string `body`. The response provides `ok`, `status`, `headers`, `body`, `text()`, and `json()`. Check `ok` for HTTP errors; a network failure or a blocked host throws an exception. Connect, read, and write timeouts are 15 seconds each.
 
-## 4. Sandbox Built-in APIs
+### 4.4 Sessions and images: `http` and `image.decode`
 
-### 4.1 Network Requests — fetch (synchronous)
+Use the synchronous `http` API for automatic cookie handling or binary responses. This helper expects an image URL on an allowed host:
 
 ```javascript
-var response = fetch(url, options);
+function imageSize(url) {
+  const response = http.get(url, { timeoutMs: 10000 });
+  if (!response.ok) return { error: "HTTP " + response.status };
+  const img = image.decode(response.bytes());
+  return { width: img.width, height: img.height };
+}
 ```
 
-| Parameter | Description |
-|------|------|
-| `url` | Request URL |
-| `options.method` | `GET` / `POST` / `PUT` / `DELETE`, default `GET` |
-| `options.headers` | Request header object |
-| `options.body` | Request body string |
+- **Requests:** `http.request(method, url, options)` accepts a request body in `options.body`. The `get`, `head`, and `delete` helpers take `(url, options)`. The `post`, `put`, `postForm`, and `postJson` helpers take `(url, body, options)`. You can omit `options` or use it to set `headers`, `contentType`, and `timeoutMs`.
+- **Responses:** In addition to the `fetch` response fields, `http` provides the final `url`, `redirected`, `bytes()` (`Uint8Array`), and `base64()` (string). `http.cookies(url)` returns the plugin's cookie map; the current implementation does not filter it by URL. `http.clearCookies()` clears the plugin's cookies.
+- **Images:** `image.decode` accepts bytes, a Base64 string, or an `http` response. It returns `width`, `height`, and `pixels`, a `Uint8ClampedArray` in RGBA order. The red channel of pixel `(x, y)` is at index `(y * img.width + x) * 4`.
 
-**Return value**:
+### 4.5 Encoding and debugging
 
-```javascript
+Use `btoa` and `atob` for Base64, and `new TextEncoder().encode(text)` and `new TextDecoder().decode(bytes)` for UTF-8. `console.log`, `console.info`, `console.warn`, and `console.error` write to Android Logcat under `PluginSandbox`. Check `PluginLoader` for entry script failures and the list of exported functions.
+
+## 5. Prompts and chat cards
+
+### 5.1 Prompt text
+
+```json
 {
-  ok: true,           // true for HTTP 2xx
-  status: 200,
-  headers: { "content-type": "application/json" },
-  body: "...",        // raw response text
-  text: function() { return this.body; },
-  json: function() { return JSON.parse(this.body); }
+  "systemPrompt": "Use Greeting Assistant when the user explicitly asks for a greeting.",
+  "sections": [
+    { "name": "tips", "label": "Naming tips", "file": "file:tips.txt" }
+  ],
+  "injections": [
+    { "name": "Names", "content": "Keep the spelling of the name the user supplied." }
+  ]
 }
 ```
 
-**Example**:
+Use the `enable_tips` switch from section 4.1 and add `tips.txt` beside the manifest. For example, write “If the user omits the name, ask who to greet.” Turn on **Include naming tips** to include that section.
 
-```javascript
-function get_weather(params) {
-  var city = params.city || "Beijing";
-  var url = "https://wttr.in/" + encodeURIComponent(city) + "?format=j1";
-  var response = fetch(url);
+Lantern combines prompt text in this order:
 
-  if (!response.ok) {
-    return { success: false, error: "request failed" };
-  }
+1. `systemPrompt` accepts inline text, a `file:` reference to a UTF-8 file, or an `enc:` reference to an encrypted file. If the main reference fails to resolve, Lantern skips the plugin's entire prompt, including sections and injections.
+2. Each `sections` entry needs `name`, `label`, and `file`. Ordinary sections require `enable_<name>` to be true. The special `skills` section filters individual skills by `enable_<skill name>`.
+3. Each `injections` entry uses a nonblank `file` in preference to `content`. An optional `name` labels the text. Lantern combines the pieces into one plugin prompt; `position` does not choose a separate insertion point.
 
-  var data = response.json();
-  return {
-    success: true,
-    temperature: data.current_condition[0].temp_C + "°C"
-  };
-}
-exports.get_weather = get_weather;
-```
+### 5.2 Frontend scripts and styles
 
-> ⚠️ `fetch` is a **synchronous blocking** call with a 15-second timeout. The target domain must be declared in `manifest.allowedHosts`, otherwise the request is rejected.
-
-### 4.2 Configuration — config
-
-```javascript
-var apiKey = config.api_key;        // read the value the user entered on the settings page
-var enabled = config.enabled;
-```
-
-A `type: "model"` config is automatically resolved into an object:
-
-```javascript
-// manifest: { "name": "chat_model", "type": "model" }
-var modelId = config.chat_model.modelId;
-var baseUrl = config.chat_model.baseUrl;
-var apiKey  = config.chat_model.apiKey;
-```
-
-### 4.3 Memory Bank — memoryBank
-
-```javascript
-memoryBank.save("The user likes lattes");                 // save a memory
-var results = memoryBank.recall("What coffee does the user like", 3); // semantic search, up to 3 results
-var list = memoryBank.search("coffee", "text", 10);       // keyword search
-memoryBank.delete("memory-id");                           // delete a memory (reserved)
-```
-
-### 4.4 Data Storage — dataStore
-
-Each plugin has its own key-value storage space:
-
-```javascript
-dataStore.set("counter", 42);
-var count = dataStore.get("counter");   // returns null if absent
-dataStore.del("counter");
-var keys = dataStore.list("prefix");    // list all keys by prefix
-```
-
-### 4.5 Music Player — musicPlayer (requires permission)
-
-```javascript
-musicPlayer.play("/storage/.../music.mp3", "Song title", "Artist");
-musicPlayer.pause();
-musicPlayer.resume();
-musicPlayer.stop();
-var status = musicPlayer.getStatus();   // { state, title, artist }
-```
-
-### 4.6 Console
-
-```javascript
-console.log("normal log");
-console.info("info");
-console.warn("warning");
-console.error("error");
-```
-
-Output goes to Android Logcat under the tag `PluginSandbox`.
-
-### 4.7 Encoding Utilities
-
-```javascript
-var encoded = btoa("hello");           // Base64 encode
-var decoded = atob(encoded);            // Base64 decode
-
-var encoder = new TextEncoder();
-var bytes = encoder.encode("hello");    // Uint8Array
-
-var decoder = new TextDecoder();
-var text = decoder.decode(bytes);       // "hello"
-```
-
-### 4.8 Session-aware HTTP — `http.*`
-
-`fetch` is a one-shot bare request: no cookies, no binary handling.
-When you need flows like "GET the login page to obtain a session, then POST with it, and the server may rotate a new session after login" (academic systems, forums, any old website with a login state), use `http.*` —
-it carries its own cookie jar; the host automatically saves the `Set-Cookie` from every hop's response and sends it along with subsequent requests.
-
-```javascript
-var r = http.get("https://example.com/login");
-r.status;      // 200
-r.ok;          // true / false
-r.url;         // final URL (after following redirects)
-r.redirected;  // whether any redirect happened
-r.text();      // body (string)
-r.json();      // body parsed as JSON
-r.bytes();     // Uint8Array — use this for binary content like images
-r.base64();    // body as base64 text
-
-http.postForm("https://example.com/login", { user: "a", pass: "b" });  // form-urlencoded
-http.postJson("https://example.com/api", { a: 1 });
-http.post("https://example.com/raw", "raw body as-is");
-// also available: http.put / http.delete / http.head / http.request(method, url, options)
-
-http.cookies("https://example.com");   // inspect the cookies currently stored (for debugging)
-http.clearCookies();                   // clear (log out)
-```
-
-`options` supports `{ headers: {...}, contentType: "...", timeoutMs: 20000 }`.
-Domains are restricted by `manifest.allowedHosts` as well; undeclared domains are rejected.
-
-### 4.9 Image Decoding — `image.decode`
-
-There is no `canvas` in the sandbox; use this when you need per-pixel image processing (captcha recognition, color picking, thumbnail analysis):
-
-```javascript
-var img = image.decode(http.get(url).bytes());  // a base64 string works too
-img.width;    // width in pixels
-img.height;   // height in pixels
-img.pixels;   // Uint8ClampedArray, RGBA order, 4 bytes per pixel
-```
-
-The `pixels` layout is identical to the browser's `canvas.getImageData().data`,
-so existing canvas image algorithms can be moved over as-is:
-
-```javascript
-for (var y = 0; y < img.height; y++) {
-  for (var x = 0; x < img.width; x++) {
-    var i = (y * img.width + x) * 4;
-    var gray = 0.299 * img.pixels[i] + 0.587 * img.pixels[i + 1] + 0.114 * img.pixels[i + 2];
+```json
+{
+  "frontend": {
+    "styles": [{ "entry": "card.css" }],
+    "scripts": [{ "id": "hello-card", "name": "Greeting card", "entry": "card.js", "enabled": true }]
   }
 }
 ```
 
-### 4.10 Detail-Page Data Card — `detailCard`
+Include `card.css` and `card.js` in the ZIP. When frontend cards are enabled for a chat, Lantern collects styles and scripts from enabled plugins without load errors. Each file must be **1 MiB or smaller** and use a local path relative to the plugin directory, with no `..` segments. Lantern skips invalid or oversized files.
 
-To show a live status block on the plugin detail page (today's intake, current logged-in account, number of to-dos),
-declare `detailCard` in `manifest.json` as the **name** of an exported function:
+Script switches are saved by `id`, falling back to `entry` if `id` is blank or missing. Frontend code runs in a WebView and has no direct access to QuickJS `exports`, `config`, or `dataStore`.
 
-```json
-{
-  "entry": "main.js",
-  "detailCard": "detail_card"
-}
-```
+## 6. Mini apps and message buttons
 
-```javascript
-function detail_card(params) {
-  return {
-    title: "Today's intake",                            // required; if empty the whole card is hidden
-    items: [                                           // optional
-      { label: "Calories", value: "1200 kcal" },
-      { label: "Protein", value: "65 g" }
-    ],
-    note: "Most recent: lunch · beef noodles"            // optional
-  };
-}
-exports.detail_card = detail_card;
-```
-
-The host calls it once when the detail page opens, with an 8-second timeout. If the function throws or times out, the card is simply not shown; other plugin features are unaffected. So this is only suitable for local computation or reading a cache —
-**do not issue network requests inside `detailCard`** — 8 seconds is easily not enough on campus Wi-Fi or a weak connection.
-
-
----
-
-## 5. promptTemplate (Teaching the AI About Your Plugin)
-
-Provide `promptTemplate` in `manifest.json`, and after installation the app automatically injects it into the AI system prompt:
+### 6.1 `miniApps`: show the greeting count in the sidebar
 
 ```json
 {
-  "promptTemplate": "## Weather plugin\nYou can use the `get_weather` tool to look up the weather in a given city. Parameter: city (city name, required)."
+  "miniApps": [
+    { "id": "counter", "name": "Greeting count", "icon": "👋", "entry": "counter.html" }
+  ]
 }
 ```
 
-This lets the AI proactively call your plugin tools in conversation, without the user having to describe them manually in the system prompt.
+Each mini app needs an `id` unique within the plugin, a `name`, and an `entry`. Optional fields are `icon` and `description`. Save **counter.html** beside the manifest:
 
----
+```html
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Greeting count</title>
+<p>Total greetings: <output id="count"></output></p>
+<button id="refresh">Refresh</button>
+<script>
+  function refresh() {
+    document.getElementById("count").textContent = rikkaData.get("hello.count") || "0";
+  }
+  document.getElementById("refresh").onclick = refresh;
+  refresh();
+</script>
+</html>
+```
 
-## 6. Packaging and Installing
-
-### 6.1 Packaging
-
-Compress `manifest.json` and `main.js` (plus resources used by the WebView, such as HTML/CSS/JS) into a ZIP:
+If you use only the files from sections 1 and 6.1, package them together:
 
 ```bash
-zip -r my-plugin.zip manifest.json main.js
+zip hello.zip manifest.json main.js counter.html
 ```
 
-### 6.2 Installation
+With the plugin enabled, open **Greeting count** from the chat sidebar. A standalone page plugin can omit the top-level `entry`, `tools`, and `main.js`. Each mini app still needs its own HTML entry.
 
-1. Open the app → Settings → Plugins
-2. Tap "Import plugin"
-3. Pick the ZIP file
-4. Confirm the manifest details → tap "Install"
+The mini app WebView restricts navigation to files inside the plugin directory. Its `rikkaData` bridge shares the plugin's string store with QuickJS:
 
-After installation the app:
-- validates the manifest.json format
-- verifies the entry file exists
-- computes and stores a SHA-256 integrity checksum
-- loads the tools into the AI tool list
+| Mini app call | Result |
+| --- | --- |
+| `rikkaData.get(key)` | Stored string or `null` |
+| `rikkaData.set(key, value)` | Writes a string |
+| `rikkaData.remove(key)` | Deletes a key |
+| `JSON.parse(rikkaData.keys())` | Array of keys |
+| `JSON.parse(rikkaData.all())` | Object containing all key-value pairs |
 
-### 6.3 Network Allowlist
+The page has no bridge for calling QuickJS exports directly.
 
-`manifest.allowedHosts` controls which domains a plugin can access:
+### 6.2 `messageActions`: add buttons at the end of a conversation
 
 ```json
 {
-  "allowedHosts": ["api.openweathermap.org", "wttr.in"]
+  "messageActions": [
+    { "label": "Regenerate", "action": "regenerate" },
+    { "label": "Greet Alex", "icon": "👋", "action": "slash", "payload": "Use Greeting Assistant to greet Alex." }
+  ]
 }
 ```
 
-- Empty array `[]` = **all network requests denied**
-- `["*"]` = allow all domains (not recommended; for development and debugging only)
-- The list of declared domains is shown to the user at install time
+The chat list shows buttons from enabled plugins while no reply is loading. Each button requires `label` and can include an `icon`.
 
----
+- `regenerate` (default) regenerates from the currently selected message in the last message node.
+- `slash` passes `payload` unchanged to the chat send flow as text. It neither looks up an export by name nor registers a slash command. In the example, the model still decides whether to call the tool.
+- Other action names only display a notice.
 
-## 7. WebView Plugins
+## 7. Updates and hot reload
 
-If your plugin needs a complex custom interface (charts, rich-text editors, games, etc.), you can use the **WebView** approach.
+Lantern rejects a second ZIP with the same plugin ID, even if you increase `version`. Editing the original ZIP has no effect on an installed plugin. During development, edit the installed files in `Shared storage/Rikkahub/plugins/<plugin ID>/` and tap **Refresh** on the Plugins page. Check that you trust the changes before refreshing, since other apps with write access can modify shared files. There is no automatic file watcher.
 
-### 7.1 Declaration
+| Action | What changes |
+| --- | --- |
+| Write a file through the host's `PluginManager.writePluginFile` | Lantern rescans and updates the target plugin's file revision. If enabled, it reloads even when the manifest is unchanged. |
+| Tap **Refresh** or call `reloadAllPlugins()` on the host | Lantern rescans and reloads every enabled plugin that passed the scan. |
+| Disable and re-enable a plugin | Disabling unloads the sandbox. Enabling loads it again. |
+| Save plugin configuration | Lantern rebuilds the enabled plugin's sandbox with the new configuration and updates provider definitions and settings patches. |
+| Toggle one frontend script | Lantern saves the switch for the next frontend script delivery. The QuickJS sandbox stays loaded. |
 
-Declare `customPageWebView` in `manifest.json`:
+A file revision change recreates the WebView of an open mini app. Write persistent state to `dataStore`; JavaScript globals and in-page state can disappear on reload. If a change seems to have no effect, check the Plugins page for load errors, then verify the file paths, `entry`, and export names. Fix the files and refresh again.
 
-```json
-{
-  "customPageWebView": {
-    "entry": "ui/index.html"
-  }
-}
-```
+## 8. Repository examples
 
-Plugin directory layout:
-
-```
-my-plugin/
-├── manifest.json
-├── main.js
-└── ui/
-    ├── index.html
-    ├── style.css
-    └── app.js
-```
-
-### 7.2 WebView ↔ Native Bridge
-
-JavaScript inside the WebView can interact with the app's native side through the `Bridge` object:
-
-```javascript
-// call a function exported from the plugin's main.js
-Bridge.callJSFunction("myTool", JSON.stringify({ key: "value" }));
-
-// call the AI to generate text (requires the ai_chat permission)
-Bridge.callAI("Hello, please introduce yourself");
-
-// get the plugin configuration
-var config = JSON.parse(Bridge.getConfig());
-
-// read the PluginDataStore
-var value = Bridge.dataStoreGet("myKey");
-Bridge.dataStoreSet("myKey", "hello");
-
-// invoke biometric verification
-Bridge.verifyFingerprint();
-
-// control music playback
-Bridge.musicPlayerPlay("/path/to/music.mp3", "Song title", "Artist");
-
-// haptic feedback
-Bridge.vibrate(100);
-
-// get device info
-var info = JSON.parse(Bridge.getDeviceInfo());
-```
-
-### 7.3 Events in the WebView
-
-A WebView page can declare event bindings via `hookConfigs`:
-
-```json
-{
-  "hookConfigs": {
-    "onPageTurn": {
-      "action": "call_js_function",
-      "function": "onPageChanged",
-      "autoTrigger": true
-    },
-    "onAnnotationAdded": {
-      "action": "call_ai",
-      "promptTemplate": "The user wrote an annotation in \"{book}\", chapter {chapter}:\nQuote: \"{quote}\"\nThoughts: {note}",
-      "autoTrigger": true
-    }
-  }
-}
-```
-
-### 7.4 Built-in Page Identifiers
-
-If you don't want a WebView, you can also use the app's built-in pages:
-
-```json
-{
-  "customPage": "memory_bank"
-}
-```
-
-Currently supported built-in pages: `memory_bank` (memory bank management).
-
----
-
-## 8. Declarative UI (Advanced)
-
-Besides WebView, a plugin can declare a native Compose interface through the `"ui"` field in `manifest.json`, with no HTML required.
-
-### 7.1 Basic Structure
-
-```json
-{
-  "ui": {
-    "title": "Plugin management page",
-    "components": [
-      { "type": "stats", "items": [...] },
-      { "type": "button_row", "buttons": [...] },
-      { "type": "card_grid", "queryName": "items", ... }
-    ],
-    "queries": {
-      "items": { "type": "dataStore_list", "prefix": "item:" }
-    },
-    "actions": {
-      "create": { "type": "dataStore_set", "keyField": "id" },
-      "delete": { "type": "dataStore_delete" }
-    }
-  }
-}
-```
-
-### 7.2 Supported Components
-
-| Component | Description |
-|------|------|
-| `stats` | Statistic number cards |
-| `search_bar` | Search input box |
-| `filter_bar` | Filter chips |
-| `card_grid` | Card grid (supports images, title, subtitle, tags, delete) |
-| `card_list` | Card list |
-| `button_row` | Row of buttons |
-| `dialog_form` | Dialog form (create/edit data) |
-| `section` | Grouped section |
-| `text` | Text paragraph |
-| `empty_state` | Empty-state hint |
-
-### 7.3 Form Field Types
-
-`string`, `integer`, `boolean`, `select`, `image`, `file`, `multiline`
-
----
-
-## 8. FAQ
-
-**Q1: The AI called my tool but got undefined?**
-
-Check that `exports.xxx` is exported correctly and that the function name exactly matches `tools[].name` in `manifest.json`.
-
-**Q2: fetch returns "Host not allowed"?**
-
-Add the target domain to `manifest.allowedHosts`, then re-import the plugin.
-
-**Q3: After installing, the plugin reports "integrity check failed"?**
-
-Do not manually modify plugin files under the `Orangechat/plugins/` directory. If you need to change something, repack the ZIP and import it again.
-
-**Q4: How do I debug a plugin?**
-
-Log with `console.log()` and filter the Logcat in Android Studio by the `PluginSandbox` tag.
-
-**Q5: Can a plugin call the AI?**
-
-Declare `"permissions": ["ai_chat"]`, then call through the Bridge (currently only supported via the declarative UI and the `call_ai` action in the WebView).
-
----
-
-## 9. Sample Plugins
-
-The project ships with official sample plugins you can reference directly:
-
-| Plugin | Path | Highlights |
-|------|------|------|
-| Calories & Protein tracker | `docs/plugins/calorie/` | Minimal working tool set: dataStore for persistence, detailCard for the detail-page card, daily aggregation |
-| YNUFE academic system | `docs/plugins/ynufe/` | Full-fledged case: `http.*` to keep a login session, `image.decode` for captcha OCR, multiple source files stitched into a single entry |
+- [Calorie and protein tracker](plugins/calorie/): tools, persistent data, and a detail card.
+- [YNUFE academic system](plugins/ynufe/): session requests, image processing, and bundling multiple source files.
+- [AI model catalog](plugins/aimodels/): a local data cache, export checks, and a Node.js test with mock sandbox APIs.

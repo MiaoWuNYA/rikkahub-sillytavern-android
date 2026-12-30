@@ -795,6 +795,7 @@ class RouteActivity : ComponentActivity() {
                                 me.rerere.rikkahub.plugin.ui.PluginMiniAppPage(
                                     pluginId = key.pluginId,
                                     miniAppId = key.miniAppId,
+                                    assistantId = key.assistantId,
                                     onNavigateBack = { backStack.removeLastOrNull() },
                                 )
                             }
@@ -1216,7 +1217,7 @@ sealed interface Screen : NavKey {
     data class PluginDetail(val pluginId: String) : Screen
 
     @Serializable
-    data class PluginMiniApp(val pluginId: String, val miniAppId: String) : Screen
+    data class PluginMiniApp(val pluginId: String, val miniAppId: String, val assistantId: Uuid? = null) : Screen
 
     @Serializable
     data class WorkspaceFileEditor(val id: String, val area: String, val path: String) : Screen

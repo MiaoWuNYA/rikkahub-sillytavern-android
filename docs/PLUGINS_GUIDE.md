@@ -1,53 +1,28 @@
-# RikkaHub Plus 插件开发指南
+# 华灯插件开发指南
 
-> 英文版：[PLUGINS_GUIDE_EN.md](PLUGINS_GUIDE_EN.md)
+> 英文版：[PLUGINS_GUIDE_EN.md](PLUGINS_GUIDE_EN.md) · 插件体系源自 orangechat/Tumin（AGPL-3.0）。下文以当前 Android 客户端的原生插件格式为准。
 
-> 本指南源自 orangechat/Tumin 的插件体系（AGPL-3.0），按 RikkaHub Plus 的实现做了裁剪：
-> 不支持声明式 UI 页（ui）、WebView 自定义页（customPage/customPageWebView）、事件钩子（hooks）与提示词模板注入（promptTemplate）。
-> 工具型插件（tools + config）完整可用。
+## 一、打包第一个工具插件
 
-> 本文档面向插件开发者，介绍如何为 RikkaHub Plus 编写、打包和安装插件。
-
----
-
-## 一、快速开始
-
-### 1.1 插件是什么
-
-插件是一个 **ZIP 压缩包**，内部包含：
-
-```
-my-plugin.zip
-├── manifest.json      ← 插件元数据（必填）
-└── main.js            ← 入口脚本（必填）
-```
-
-安装时，用户通过「设置 → 插件管理 → 导入 ZIP」选择文件，橘瓣会自动解压并加载。
-
-### 1.2 Hello World
+在空目录中创建下面两个 UTF-8 文件。`manifest.json` 声明工具，`main.js` 提供实现。
 
 **manifest.json**
 
 ```json
 {
   "id": "com.example.hello",
-  "name": "Hello 插件",
-  "description": "一个最简示例插件",
+  "name": "问候助手",
+  "description": "按名字打招呼，并记录问候次数。",
   "version": "1.0.0",
-  "author": "你的名字",
+  "author": "示例作者",
   "icon": "👋",
   "entry": "main.js",
   "tools": [
     {
       "name": "say_hello",
-      "description": "向用户打招呼",
+      "description": "向指定名字的人打招呼，返回问候语和累计次数。",
       "parameters": [
-        {
-          "name": "name",
-          "type": "string",
-          "description": "用户名字",
-          "required": true
-        }
+        { "name": "name", "type": "string", "description": "称呼", "required": true }
       ]
     }
   ]
@@ -57,582 +32,261 @@ my-plugin.zip
 **main.js**
 
 ```javascript
-function say_hello(params) {
-  var name = params.name || "陌生人";
-  return {
-    success: true,
-    greeting: "你好，" + name + "！"
-  };
-}
-
-exports.say_hello = say_hello;
+exports.say_hello = function (params) {
+  const count = Number(dataStore.get("hello.count") || "0") + 1;
+  dataStore.set("hello.count", String(count));
+  return { greeting: "你好，" + (params.name || "朋友") + "！", count: count };
+};
 ```
 
-将这两个文件打包为 ZIP 后导入，AI 就能调用 `say_hello` 工具了。
+在这两个文件所在的目录运行：
 
----
+```bash
+zip hello.zip manifest.json main.js
+```
 
-## 二、manifest.json 字段详解
+在插件管理页导入 ZIP，确认插件已启用且没有加载错误。选择支持工具调用的模型，发送「请调用问候助手向小明打招呼」。首次成功调用应返回 `{"greeting":"你好，小明！","count":1}`。模型是否调用工具取决于当前请求和模型。
 
-| 字段 | 类型 | 必填 | 说明 |
-|------|------|------|------|
-| `id` | string | ✅ | 插件唯一标识，建议反向域名格式，如 `com.example.plugin.name` |
-| `name` | string | ✅ | 显示名称 |
-| `description` | string | ✅ | 一句话描述 |
-| `version` | string | ✅ | 版本号，如 `1.0.0` |
-| `author` | string | ✅ | 作者名 |
-| `icon` | string | ✅ | 图标，可以是 Emoji（如 `🌤️`）或 URL |
-| `entry` | string | ✅ | 入口文件路径，相对于插件根目录，如 `main.js` |
-| `detailCard` | string | ❌ | 详情页数据卡片的导出函数名，见 4.10 |
-| `tools` | array | ❌ | 向 AI 注册的工具列表 |
-| `config` | array | ❌ | 用户配置项，安装后在插件详情页显示设置表单 |
-| `permissions` | array | ❌ | 插件权限声明，目前支持 `ai_chat`、`disable_native_selection` |
-| `allowedHosts` | array | ❌ | 网络域名白名单。空数组 = 禁止所有网络请求。`*` = 允许所有（不推荐） |
-| `hooks` | array | ❌ | 事件钩子，如监听消息发送/接收、每日定时 |
-| `promptTemplate` | string | ❌ | 注入到 AI 系统提示词的模板，让 AI 知道如何使用该插件 |
-| `customPage` | string | ❌ | 内置页面标识，如 `"memory_bank"` |
-| `customPageWebView` | object | ❌ | WebView 自定义页面配置，`{ "entry": "ui/index.html" }` |
-| `ui` | object | ❌ | 声明式 UI 定义，渲染为原生 Compose 界面 |
+**下文的 JSON 均为清单片段**，请将字段合并到上面的根对象中；同名数组按需追加元素。新增的脚本、页面和提示词文件也要一起打包，保留相对路径。
 
-### 2.1 tools 工具定义
+## 二、清单与权限
+
+### 2.1 字段速查
+
+原生清单要求 `id`、`name`、`description`、`version`、`author`、`icon` 六个字符串。`id` 建议使用稳定的反向域名，不能含路径分隔符或 `..`；`icon` 建议用 emoji。其余字段均可省略。
+
+| 字段 | 类型 | 用途 |
+|---|---|---|
+| `entry` | 字符串 | 插件目录内的 QuickJS 入口文件。提供工具或详情卡片时填写；纯小程序、前端或声明型插件可省略。 |
+| `tools` | 数组 | 向模型提供的工具及参数。 |
+| `detailCard` | 字符串 | 插件详情页调用的导出函数名。 |
+| `config` | 数组 | 插件详情页中的用户配置项。 |
+| `allowedHosts` | 字符串数组 | QuickJS 的 `fetch` 和 `http.*` 请求允许访问的主机。 |
+| `systemPrompt`、`sections`、`injections` | 字符串、数组、数组 | 主提示词、可选分段和附加文本，见第五节。 |
+| `providers` | 数组或字符串 | 供应商声明数组，或指向该数组的 `file:` / `enc:` 引用。每项至少提供 `id`、`name`、`baseUrl`；`models` 中每项需有 `modelId`。 |
+| `settings` | 数组 | 应用设置补丁，每项含 `path`、`value`，可加 `label`。只使用宿主支持的设置路径。 |
+| `regexes` | 数组 | 消息正则，每项需有 `findRegex`，可设 `name`、`replaceString`、`promptOnly`、`visualOnly`。 |
+| `frontend` | 对象 | 向聊天前端卡片提供本地脚本和样式。 |
+| `miniApps` | 数组 | 聊天侧边栏中的独立 HTML 小程序。 |
+| `messageActions` | 数组 | 对话末尾的操作按钮。 |
+
+扫描器会忽略未知字段。旧示例中的 `hooks`、`hookConfigs`、`promptTemplate`、`customPage`、`customPageWebView`、`ui` 在这里都不生效。导入成功也不能证明这些字段已被识别。
+
+### 2.2 权限边界
+
+- 原生清单没有 `permissions` 授权机制。写入 `ai_chat` 或 `disable_native_selection` 不会获得相应能力。QuickJS 没有内置的 `memoryBank`、`musicPlayer`，小程序也没有 `Bridge.callAI`。
+- 新导入的插件默认启用。插件工具自身的 `needsApproval` 返回 `false`，开发时不要依赖逐次确认。安装前应核对来源、入口脚本、网络范围、提示词和设置补丁。
+- `allowedHosts` 默认 `[]`，此时沙箱网络请求会被拒绝。填写主机名，不带协议、端口或路径；`example.org` 同时匹配其子域名。`["*"]` 放行所有主机，发布时请列出实际需要的域名。
+- 沙箱检查传入的请求 URL，不保证每次重定向都重新检查。该列表也不控制 WebView 或供应商连接。不要把密钥、Cookie 或完整配置写入日志、提示词或工具返回值。
+
+### 2.3 适用助手与角色卡
+
+在插件详情页的「适用助手与角色卡」中，可以选择全部启用、仅对选中项启用或仅对选中项停用。旧配置默认适用于全部助手；总开关关闭时，任何助手都不能使用该插件。选择项按助手 ID 保存，同名角色卡可以分开配置。
+
+范围适用于聊天工具、提示词、正则、前端脚本和样式、消息按钮及小程序。供应商、设置补丁和插件数据仍由全应用共享。需要隔离不同角色的数据时，请自行为存储键划分命名空间。用户的范围选择不会写入插件包。
+
+华灯原生备份会按插件 ID 保存范围。恢复旧备份时，本机已有的范围会保留。上游兼容导出不包含范围。
+
+## 三、QuickJS 入口与导出
+
+### 3.1 工具如何被调用
+
+宿主先注入 `config` 和内置 API，再执行 `entry` 指向的单个脚本，收集 `exports` 上可枚举的函数。多文件项目请先打包成单个普通脚本。入口不支持 ES 模块 `import` / `export` 或 Node.js 的 `module.exports`。
+
+1. `tools[]` 中的 `name`、`description` 必填，`parameters` 可省略。每个参数需要 `name` 和 `type`，可加 `description`、`required`（默认 `false`）。常用类型为 `string`、`number`、`integer`、`boolean`、`object`、`array`。当前生成的数组元素类型固定为 `string`，对象不展开子属性。
+2. `tools[].name` 必须与 `exports` 的键完全相同。只导出函数不会注册模型工具；只写清单可能仍能看到工具，但加载日志会警告缺少导出，调用时会失败。
+3. 模型收到的工具名由宿主生成：`plugin_` 前缀、规范化后的插件 ID 和工具名，ID 被改写时附加 6 位短哈希，总长至多 64 个字符。保持名称简短，避免规范化或截断后重名。JS 仍使用原始名称。
+4. 函数接收一个参数对象，同步返回可用 `JSON.stringify` 序列化的值。宿主将结果作为 JSON 文本交给模型，无需自己转成字符串。抛出的 JS 异常会转为含 `success: false` 和 `error` 的对象。
+
+可以使用 `const`、`let` 等语法。入口加载时会对 `async function` 和 `await` 做文本替换，调用方不会可靠等待 Promise。请直接编写同步函数。所有插件的 QuickJS 操作共用单线程；工具调用的协程超时为 30 秒，无法强制中断同步死循环。
+
+### 3.2 详情页卡片
+
+在清单中加入：
 
 ```json
-{
-  "name": "工具函数名（AI 调用时使用的名称）",
-  "description": "AI 看到的功能描述",
-  "parameters": [
-    {
-      "name": "参数名",
-      "type": "string | number | integer | boolean | object | array",
-      "description": "参数说明",
-      "required": false
-    }
-  ]
-}
+{ "detailCard": "hello_summary" }
 ```
 
-工具函数名必须与 `main.js` 中 `exports.xxx` 导出的函数名一致。
+将以下代码追加到 `main.js`。详情页按名称调用导出函数，无需加入 `tools`。
 
-### 2.2 config 配置项
+```javascript
+exports.hello_summary = function () {
+  return {
+    title: "问候助手",
+    items: [{ label: "累计问候", value: dataStore.get("hello.count") || "0" }],
+    note: "每次成功问候后计数加一"
+  };
+};
+```
+
+打开详情页时会请求卡片。除非空的 `title` 外，还需提供至少一条 `label` 或 `value` 非空的 `items` 条目，或非空的 `note`。只有标题时不会显示卡片。卡片调用的协程超时为 8 秒，建议只读取本地数据，避免发起网络请求。
+
+## 四、沙箱内置 API
+
+### 4.1 配置 `config`
 
 ```json
 {
   "config": [
-    {
-      "name": "api_key",
-      "type": "string",
-      "label": "API Key",
-      "description": "你的 API 密钥",
-      "required": true,
-      "placeholder": "sk-..."
-    },
-    {
-      "name": "enabled",
-      "type": "boolean",
-      "label": "启用功能",
-      "default": true
-    },
-    {
-      "name": "model",
-      "type": "model",
-      "label": "选择模型",
-      "description": "用于 AI 调用的模型"
-    }
+    { "name": "greeting", "type": "string", "label": "问候语", "default": "你好" },
+    { "name": "enable_tips", "type": "boolean", "label": "附加提示", "default": false }
   ]
 }
 ```
 
-支持的 `type`：`string`、`number`、`boolean`、`select`、`password`、`model`。
+每项必填 `name`、`type`、`label`。可选 `description`、`placeholder`、`required`、`default`、`options`。`select` 的 `options` 是由字符串 `value` 和 `label` 组成的对象数组。详情页还区分 `boolean`、`password` 和 `model`；`number` 与普通文本一样使用文本输入框，使用前请转换并校验。
 
-配置值会在运行时注入为全局变量 `config`，如 `config.api_key`。
+QuickJS 的 `config` 来自已保存的配置。详情页可以显示清单默认值，脚本仍应处理尚未保存的情况。例如将问候语改为 `const greeting = config.greeting || "你好";`。
 
-### 2.3 hooks 事件钩子
+`model` 配置保存所选模型的 UUID。若字段名为 `chat_model`，且宿主能解析模型及其供应商，脚本可读取三个平级字段：`config.chat_model`（模型 ID）、`config.chat_model_base_url`、`config.chat_model_api_key`。订阅账号或无法解析的选择不会补齐这些字段。**选择模型可能向插件提供供应商密钥**，只对可信插件使用；该配置本身不会发起 AI 请求。
 
-```json
-{
-  "hooks": [
-    { "event": "message_sent", "handler": "onMessageSent" },
-    { "event": "message_received", "handler": "onMessageReceived" },
-    { "event": "daily_cron", "handler": "onDailyCron", "schedule": "0 3 * * *" }
-  ]
-}
-```
+### 4.2 持久化数据 `dataStore`
 
-| 事件 | 触发时机 | event 参数 |
-|------|---------|-----------|
-| `message_sent` | 用户发送消息、已落库、AI 尚未回复前 | `{ assistant_id, conversation_id, message, role: "user", timestamp }` |
-| `message_received` | AI 回复生成完成、已落库后 | `{ assistant_id, conversation_id, message, role: "assistant", timestamp }` |
-| `daily_cron` | 每天凌晨定时触发（默认 03:00） | `{ timestamp, date, hour, minute }` |
-
-> ⚠️ 所有 hook 都在单线程上串行执行，超时 16.5 秒会被跳过。
-
----
-
-## 三、main.js 编写规范
-
-### 3.1 运行环境
-
-- **引擎**：QuickJS（ES5 子集）
-- **禁止**：`let`、`const`、箭头函数 `=>`、模板字符串 `` ` ``、`async/await`、`Promise`
-- **必须**：用 `var` 声明变量、传统 `function` 定义函数、字符串拼接用 `+`
-
-### 3.2 模块导出
-
-通过 `exports` 对象导出工具函数：
+每个插件有独立的字符串键值存储，同一插件的小程序也能访问。缺失的键返回 `null`。对象和数组请显式编解码：
 
 ```javascript
-function my_tool(params) {
-  // ...
-}
-exports.my_tool = my_tool;
+dataStore.set("prefs:display", JSON.stringify({ compact: true }));
+const prefs = JSON.parse(dataStore.get("prefs:display") || "{}");
+const keys = dataStore.list("prefs:"); // 按前缀筛选；省略参数列出全部键
+dataStore.del("prefs:display");
 ```
 
-只有 `exports` 上的函数才会被 AI 识别为可用工具。
+### 4.3 同步请求 `fetch`
 
-### 3.3 返回值格式
-
-工具函数返回一个**普通对象**，橘瓣会将其序列化为 JSON 展示给 AI：
+下面的示例需要在清单中加入 `{"allowedHosts":["example.org"]}`。如需让模型调用，还需向 `tools` 添加 `{"name":"check_site","description":"检查示例站点的响应状态"}`。
 
 ```javascript
-return {
-  success: true,
-  data: "...",
-  error: null   // 失败时填错误信息
+exports.check_site = function () {
+  try {
+    const response = fetch("https://example.org/", { method: "GET" });
+    return { ok: response.ok, status: response.status };
+  } catch (error) {
+    return { ok: false, error: String(error) };
+  }
 };
 ```
 
----
+`fetch(url, options)` 支持 `GET`（默认）、`POST`、`PUT`、`DELETE`，可传 `headers` 对象和字符串 `body`。返回值提供 `ok`、`status`、`headers`、`body`、`text()` 和 `json()`。非 2xx 响应应检查 `ok`，网络失败或域名被拒绝会抛异常。连接、读、写超时各为 15 秒。
 
-## 四、沙箱内置 API
+### 4.4 会话请求 `http` 与图片解码 `image.decode`
 
-### 4.1 网络请求 fetch（同步）
+需要自动管理 Cookie 或读取二进制响应时，可用同步的 `http` 接口。以下函数接收已获准访问的图片 URL：
 
 ```javascript
-var response = fetch(url, options);
+function imageSize(url) {
+  const response = http.get(url, { timeoutMs: 10000 });
+  if (!response.ok) return { error: "HTTP " + response.status };
+  const img = image.decode(response.bytes());
+  return { width: img.width, height: img.height };
+}
 ```
 
-| 参数 | 说明 |
-|------|------|
-| `url` | 请求地址 |
-| `options.method` | `GET` / `POST` / `PUT` / `DELETE`，默认 `GET` |
-| `options.headers` | 请求头对象 |
-| `options.body` | 请求体字符串 |
+- 请求：`http.request(method, url, options)`，或 `get`、`head`、`delete`（参数为 `url, options`），以及 `post`、`put`、`postForm`、`postJson`（参数为 `url, body, options`）。`options` 可省略，支持 `headers`、`contentType`、`timeoutMs`。
+- 响应：`status`、`ok`、`url`、`redirected`、`text()`、`json()`、`bytes()`、`base64()`。`http.cookies(url)` 查询 Cookie，`http.clearCookies()` 清空插件的 Cookie。
+- `image.decode` 也接受 Base64 字符串。结果的 `pixels` 是按 RGBA 排列的 `Uint8ClampedArray`，像素 `(x, y)` 的红色分量位于 `(y * img.width + x) * 4`。
 
-**返回值**：
+### 4.5 编码与调试
 
-```javascript
+可使用 `btoa`、`atob`、`new TextEncoder().encode(text)` 和 `new TextDecoder().decode(bytes)`。`console.log`、`info`、`warn`、`error` 输出到 Android Logcat，按 `PluginSandbox` 筛选；检查入口加载和导出名称时也可查看 `PluginLoader`。
+
+## 五、提示词与聊天前端
+
+### 5.1 提示词
+
+```json
 {
-  ok: true,           // HTTP 2xx 为 true
-  status: 200,
-  headers: { "content-type": "application/json" },
-  body: "...",        // 原始响应文本
-  text: function() { return this.body; },
-  json: function() { return JSON.parse(this.body); }
+  "systemPrompt": "用户明确要求打招呼时，可使用问候助手。",
+  "sections": [
+    { "name": "tips", "label": "称呼建议", "file": "file:tips.txt" }
+  ],
+  "injections": [
+    { "name": "问候约定", "content": "保留用户提供的称呼。" }
+  ]
 }
 ```
 
-**示例**：
+配合 4.1 的开关，在插件根目录添加 `tips.txt`，内容可写「没有提供称呼时，先询问用户」。主提示词支持内联文本、`file:` 明文引用或 `enc:` 加密引用。主文件解析失败会跳过该插件的整组提示词。
 
-```javascript
-function get_weather(params) {
-  var city = params.city || "Beijing";
-  var url = "https://wttr.in/" + encodeURIComponent(city) + "?format=j1";
-  var response = fetch(url);
+普通分段由 `enable_<name>` 控制，未开启时跳过；特殊分段 `skills` 按各技能的 `enable_<技能名>` 过滤。`injections` 优先读取非空 `file`，否则取 `content`。当前实现将这些文本合并为插件提示词，未按 `position` 分配不同插入位置。
 
-  if (!response.ok) {
-    return { success: false, error: "请求失败" };
-  }
+### 5.2 前端卡片脚本和样式
 
-  var data = response.json();
-  return {
-    success: true,
-    temperature: data.current_condition[0].temp_C + "°C"
-  };
-}
-exports.get_weather = get_weather;
-```
-
-> ⚠️ `fetch` 是**同步阻塞**调用，超时 15 秒。目标域名必须在 `manifest.allowedHosts` 中声明，否则请求会被拒绝。
-
-### 4.2 配置 config
-
-```javascript
-var apiKey = config.api_key;        // 读取用户在设置页填写的值
-var enabled = config.enabled;
-```
-
-`type: "model"` 的配置会自动解析为对象：
-
-```javascript
-// manifest: { "name": "chat_model", "type": "model" }
-var modelId = config.chat_model.modelId;
-var baseUrl = config.chat_model.baseUrl;
-var apiKey  = config.chat_model.apiKey;
-```
-
-### 4.3 记忆库 memoryBank
-
-```javascript
-memoryBank.save("用户喜欢喝拿铁");                    // 保存记忆
-var results = memoryBank.recall("用户喜欢什么咖啡", 3); // 语义搜索，返回最多3条
-var list = memoryBank.search("咖啡", "text", 10);       // 关键词搜索
-memoryBank.delete("memory-id");                         // 删除记忆（预留）
-```
-
-### 4.4 数据存储 dataStore
-
-每个插件有独立的键值存储空间：
-
-```javascript
-dataStore.set("counter", 42);
-var count = dataStore.get("counter");   // 不存在返回 null
-dataStore.del("counter");
-var keys = dataStore.list("prefix");    // 按前缀列出所有 key
-```
-
-### 4.5 音乐播放器 musicPlayer（需要权限）
-
-```javascript
-musicPlayer.play("/storage/.../music.mp3", "歌曲名", "歌手");
-musicPlayer.pause();
-musicPlayer.resume();
-musicPlayer.stop();
-var status = musicPlayer.getStatus();   // { state, title, artist }
-```
-
-### 4.6 控制台
-
-```javascript
-console.log("普通日志");
-console.info("信息");
-console.warn("警告");
-console.error("错误");
-```
-
-输出到 Android Logcat，Tag 为 `PluginSandbox`。
-
-### 4.7 编码工具
-
-```javascript
-var encoded = btoa("hello");           // Base64 编码
-var decoded = atob(encoded);            // Base64 解码
-
-var encoder = new TextEncoder();
-var bytes = encoder.encode("你好");     // Uint8Array
-
-var decoder = new TextDecoder();
-var text = decoder.decode(bytes);       // "你好"
-```
-
-### 4.8 会话式 HTTP `http.*`
-
-`fetch` 是一次性的裸请求，拿不到 Cookie，也处理不了二进制。
-需要「先 GET 登录页拿到 session，再带着它 POST，登录成功后服务端还会换发
-新的 session」这类流程（教务、论坛、任何带登录态的老网站）时用 `http.*`——
-它自带 Cookie 罐，宿主会自动保存每一跳响应的 `Set-Cookie`，并在后续请求里带上。
-
-```javascript
-var r = http.get("https://example.com/login");
-r.status;      // 200
-r.ok;          // true / false
-r.url;         // 最终地址（跟随重定向后）
-r.redirected;  // 是否发生过重定向
-r.text();      // 正文（字符串）
-r.json();      // 正文按 JSON 解析
-r.bytes();     // Uint8Array，图片等二进制用这个
-r.base64();    // 正文的 base64 原文
-
-http.postForm("https://example.com/login", { user: "a", pass: "b" });  // form-urlencoded
-http.postJson("https://example.com/api", { a: 1 });
-http.post("https://example.com/raw", "原样正文");
-// 另有 http.put / http.delete / http.head / http.request(method, url, options)
-
-http.cookies("https://example.com");   // 看看当前存了哪些 cookie（调试用）
-http.clearCookies();                   // 清空（退出登录）
-```
-
-`options` 支持 `{ headers: {...}, contentType: "...", timeoutMs: 20000 }`。
-域名同样受 `manifest.allowedHosts` 限制，未声明的域名会被拒绝。
-
-### 4.9 图片解码 `image.decode`
-
-沙箱里没有 `canvas`，要逐像素处理图片（验证码识别、取色、缩略图分析）时用它：
-
-```javascript
-var img = image.decode(http.get(url).bytes());  // 也可以直接传 base64 字符串
-img.width;    // 像素宽
-img.height;   // 像素高
-img.pixels;   // Uint8ClampedArray，RGBA 顺序，每 4 字节一个像素
-```
-
-`pixels` 的布局和浏览器 `canvas.getImageData().data` 完全一致，
-所以现成的 canvas 图像算法可以整段搬进来：
-
-```javascript
-for (var y = 0; y < img.height; y++) {
-  for (var x = 0; x < img.width; x++) {
-    var i = (y * img.width + x) * 4;
-    var gray = 0.299 * img.pixels[i] + 0.587 * img.pixels[i + 1] + 0.114 * img.pixels[i + 2];
+```json
+{
+  "frontend": {
+    "styles": [{ "entry": "card.css" }],
+    "scripts": [{ "id": "hello-card", "name": "问候卡片", "entry": "card.js", "enabled": true }]
   }
 }
 ```
 
-### 4.10 详情页数据卡片 `detailCard`
+将 `card.css` 和 `card.js` 随包提供。聊天启用前端卡片时，宿主从已启用且无加载错误的插件读取样式和脚本。每个文件最多 1 MiB，路径必须是插件目录内的本地相对路径，不能含 `..` 路径段。无效或超限文件会跳过。脚本开关按 `id` 保存，未指定时使用 `entry`。前端代码运行在 WebView 中，不能直接引用 QuickJS 的 `exports`、`config` 或 `dataStore`。
 
-想让插件详情页显示一块实时状态（今日摄入、当前登录账号、待办条数），
-在 `manifest.json` 里把 `detailCard` 声明为某个导出函数的**名字**：
+## 六、小程序与消息按钮
 
-```json
-{
-  "entry": "main.js",
-  "detailCard": "detail_card"
-}
-```
-
-```javascript
-function detail_card(params) {
-  return {
-    title: "今日摄入",                                  // 必填，空的就整张卡片不显示
-    items: [                                           // 可省略
-      { label: "热量", value: "1200 kcal" },
-      { label: "蛋白质", value: "65 g" }
-    ],
-    note: "最近一条：午餐 · 牛肉面"                       // 可省略
-  };
-}
-exports.detail_card = detail_card;
-```
-
-宿主会在详情页打开时调用一次，超时 8 秒。函数抛错或超时只是卡片不显示，
-不影响插件其它功能。所以这里只适合做本地计算或读缓存，
-**不要在 `detailCard` 里发网络请求**——校园网、弱网下 8 秒很容易不够。
-
-
----
-
-## 五、promptTemplate（让 AI 知道你的插件）
-
-在 `manifest.json` 中提供 `promptTemplate`，安装后橘瓣会自动将其注入到 AI 的系统提示词中：
+### 6.1 `miniApps`：在侧边栏查看问候次数
 
 ```json
 {
-  "promptTemplate": "## 天气查询插件\n你可以使用 `get_weather` 工具查询指定城市的天气。参数：city（城市名，必填）。"
+  "miniApps": [
+    { "id": "counter", "name": "问候统计", "icon": "👋", "entry": "counter.html" }
+  ]
 }
 ```
 
-这样 AI 就能在对话中主动调用你的插件工具，无需用户在系统提示词里手动描述。
+每项需要插件内唯一的 `id`、`name` 和 `entry`，可加 `icon`、`description`。在插件根目录放入 **counter.html**：
 
----
-
-## 六、打包与安装
-
-### 6.1 打包
-
-将 `manifest.json` 和 `main.js`（以及 WebView 用到的 HTML/CSS/JS 等资源）压缩为 ZIP：
-
-```bash
-zip -r my-plugin.zip manifest.json main.js
-```
-
-### 6.2 安装
-
-1. 打开橘瓣 → 设置 → 插件管理
-2. 点击「导入插件」
-3. 选择 ZIP 文件
-4. 确认 manifest 信息 → 点击「安装」
-
-安装后橘瓣会：
-- 验证 manifest.json 格式
-- 校验入口文件存在
-- 计算并保存 SHA-256 完整性校验和
-- 加载工具到 AI 工具列表
-
-### 6.3 网络白名单
-
-`manifest.allowedHosts` 控制插件能访问哪些域名：
-
-```json
-{
-  "allowedHosts": ["api.openweathermap.org", "wttr.in"]
-}
-```
-
-- 空数组 `[]` = **禁止所有网络请求**
-- `["*"]` = 允许所有域名（不推荐，仅用于开发调试）
-- 安装时会向用户展示你声明的域名列表
-
----
-
-## 七、WebView 插件
-
-如果你的插件需要复杂的自定义界面（如图表、富文本编辑器、游戏等），可以使用 **WebView** 方案。
-
-### 7.1 声明方式
-
-在 `manifest.json` 中声明 `customPageWebView`：
-
-```json
-{
-  "customPageWebView": {
-    "entry": "ui/index.html"
+```html
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>问候统计</title>
+<p>累计问候：<output id="count"></output> 次</p>
+<button id="refresh">刷新</button>
+<script>
+  function refresh() {
+    document.getElementById("count").textContent = rikkaData.get("hello.count") || "0";
   }
-}
+  document.getElementById("refresh").onclick = refresh;
+  refresh();
+</script>
+</html>
 ```
 
-插件目录结构：
+仅使用第一节和本节的文件时，打包命令为 `zip hello.zip manifest.json main.js counter.html`。启用插件后，从聊天侧边栏打开「问候统计」。纯页面插件可去掉顶层 `entry`、`tools` 和 `main.js`，保留每个小程序的 HTML 入口。
 
-```
-my-plugin/
-├── manifest.json
-├── main.js
-└── ui/
-    ├── index.html
-    ├── style.css
-    └── app.js
-```
+小程序 WebView 只允许在插件目录内导航。页面通过 `rikkaData` 访问同一插件的字符串存储：`get(key)`、`set(key, value)`、`remove(key)`。`keys()` 和 `all()` 返回 JSON 字符串，分别用 `JSON.parse` 得到键数组和键值对象。页面没有直接调用 QuickJS 导出函数的接口。
 
-### 7.2 WebView ↔ 原生 Bridge
-
-WebView 中的 JavaScript 可以通过 `Bridge` 对象与橘瓣原生交互：
-
-```javascript
-// 调用插件 main.js 中导出的函数
-Bridge.callJSFunction("myTool", JSON.stringify({ key: "value" }));
-
-// 调用 AI 生成文本（需要 ai_chat 权限）
-Bridge.callAI("你好，请介绍一下自己");
-
-// 获取插件配置
-var config = JSON.parse(Bridge.getConfig());
-
-// 读取 PluginDataStore
-var value = Bridge.dataStoreGet("myKey");
-Bridge.dataStoreSet("myKey", "hello");
-
-// 调用生物识别验证
-Bridge.verifyFingerprint();
-
-// 控制音乐播放
-Bridge.musicPlayerPlay("/path/to/music.mp3", "歌名", "歌手");
-
-// 震动反馈
-Bridge.vibrate(100);
-
-// 获取设备信息
-var info = JSON.parse(Bridge.getDeviceInfo());
-```
-
-### 7.3 WebView 中的事件
-
-WebView 页面可以通过 `hookConfigs` 声明事件绑定：
+### 6.2 `messageActions`：对话末尾的快捷操作
 
 ```json
 {
-  "hookConfigs": {
-    "onPageTurn": {
-      "action": "call_js_function",
-      "function": "onPageChanged",
-      "autoTrigger": true
-    },
-    "onAnnotationAdded": {
-      "action": "call_ai",
-      "promptTemplate": "用户在《{book}》第{chapter}章写了一条批注：\n引用：「{quote}」\n心得：{note}",
-      "autoTrigger": true
-    }
-  }
+  "messageActions": [
+    { "label": "重新生成", "action": "regenerate" },
+    { "label": "问候小明", "icon": "👋", "action": "slash", "payload": "请调用问候助手向小明打招呼。" }
+  ]
 }
 ```
 
-### 7.4 内置页面标识
+聊天列表在非加载状态下汇总已启用插件的按钮。`label` 必填，`icon` 可选。`action` 默认是 `regenerate`，针对最后一个消息节点的当前消息重新生成。`slash` 将 `payload` 原样作为文本交给聊天发送流程，不会按名称查找 `exports` 或注册新的斜杠命令。其他动作只显示提示。
 
-如果不想用 WebView，也可以使用橘瓣内置的页面：
+## 七、更新与热重载
 
-```json
-{
-  "customPage": "memory_bank"
-}
-```
+同 ID 的 ZIP 再次导入会被拒绝，提高 `version` 也不会覆盖安装。开发时可通过宿主的插件文件写入功能更新文件，或在修改已安装目录后手动刷新。不要依赖后台文件监听。
 
-目前支持的内置页面：`memory_bank`（记忆库管理）。
+| 操作 | 生效方式 |
+|---|---|
+| 通过 `PluginManager.writePluginFile` 写入 | 写入后重新扫描并更新目标插件的文件版本；即使清单未变，已启用的目标插件也会重载。 |
+| 插件管理页刷新或 `reloadAllPlugins()` | 强制重新扫描并重载所有已启用且扫描正常的插件。 |
+| 停用、再启用 | 停用时卸载沙箱，启用时重新加载。 |
+| 保存插件配置 | 已启用的插件重建沙箱并重新注入配置，同时更新供应商和设置补丁。 |
+| 切换单个前端脚本 | 保存开关，下次下发前端脚本时生效，不重建 QuickJS 沙箱。 |
 
----
+文件版本变化会让已打开的小程序重建 WebView。重载后不要依赖 JS 全局变量或页面内存保存状态；需要保留的数据写入 `dataStore`。如果改动没有生效，先检查插件管理页的加载错误，再核对包内文件路径、`entry` 和导出名。
 
-## 八、声明式 UI（进阶）
+## 八、仓库示例
 
-除了 WebView，插件还可以通过 `manifest.json` 的 `"ui"` 字段声明原生 Compose 界面，无需编写 HTML。
-
-### 7.1 基础结构
-
-```json
-{
-  "ui": {
-    "title": "插件管理页",
-    "components": [
-      { "type": "stats", "items": [...] },
-      { "type": "button_row", "buttons": [...] },
-      { "type": "card_grid", "queryName": "items", ... }
-    ],
-    "queries": {
-      "items": { "type": "dataStore_list", "prefix": "item:" }
-    },
-    "actions": {
-      "create": { "type": "dataStore_set", "keyField": "id" },
-      "delete": { "type": "dataStore_delete" }
-    }
-  }
-}
-```
-
-### 7.2 支持的组件
-
-| 组件 | 说明 |
-|------|------|
-| `stats` | 统计数字卡片 |
-| `search_bar` | 搜索输入框 |
-| `filter_bar` | 过滤标签 |
-| `card_grid` | 卡片网格（支持图片、标题、副标题、标签、删除） |
-| `card_list` | 卡片列表 |
-| `button_row` | 按钮行 |
-| `dialog_form` | 弹窗表单（新增/编辑数据） |
-| `section` | 分组区域 |
-| `text` | 文本段落 |
-| `empty_state` | 空状态提示 |
-
-### 7.3 表单字段类型
-
-`string`、`integer`、`boolean`、`select`、`image`、`file`、`multiline`
-
----
-
-## 八、常见问题
-
-**Q1: AI 调用了我的工具但返回了 undefined？**
-
-检查 `exports.xxx` 是否正确导出，且函数名与 `manifest.json` 中的 `tools[].name` 完全一致。
-
-**Q2: fetch 返回 "Host not allowed"？**
-
-在 `manifest.allowedHosts` 中添加目标域名，然后重新导入插件。
-
-**Q3: 插件安装后提示 "完整性校验失败"？**
-
-不要手动修改 `Orangechat/plugins/` 目录下的插件文件。如需修改，重新打包 ZIP 导入。
-
-**Q4: 如何调试插件？**
-
-使用 `console.log()` 输出日志，在 Android Studio 的 Logcat 中筛选 `PluginSandbox` Tag 查看。
-
-**Q5: 可以让插件调用 AI 吗？**
-
-需要声明 `"permissions": ["ai_chat"]`，然后通过 Bridge 调用（目前仅支持声明式 UI 和 WebView 中的 `call_ai` action）。
-
----
-
-## 九、示例插件参考
-
-项目内置了官方示例插件，可直接参考：
-
-| 插件 | 路径 | 亮点 |
-|------|------|------|
-| 卡路里与蛋白质记录 | `docs/plugins/calorie/` | 最小可用工具集：dataStore 存数据、detailCard 详情页卡片、按天聚合 |
-| 云南财经教务系统 | `docs/plugins/ynufe/` | 完整案例：`http.*` 维持登录态、`image.decode` 做验证码 OCR、多文件源码拼成单入口 |
+- [卡路里与蛋白质记录](plugins/calorie/)：工具、持久化数据和详情页卡片。
+- [云南财经教务系统](plugins/ynufe/)：会话请求、图片处理和多文件打包。

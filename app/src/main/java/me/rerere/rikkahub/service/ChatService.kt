@@ -1937,7 +1937,7 @@ class ChatService(
             addAll(lifeCompanionTools)
             addAll(coupleSpaceTools)
             // 插件工具（自动放行）
-            addAll(pluginToolProvider.getTools())
+            addAll(pluginToolProvider.getTools(assistant.id))
             // 对齐上游：MCP 工具名带服务器名前缀，且校验服务器名（仅字母数字），非法名直接报错返回
             mcpManager.getAllAvailableTools(assistant).also { allTools ->
                 val invalidNames = allTools
@@ -2297,7 +2297,7 @@ class ChatService(
 
         // 插件工具保留：插件是用户主动安装的能力（可携带自己的提示词与工具），
         // 属于用户明确要用的东西，与 App 自带工作流不同，酒馆模式下不裁剪
-        addAll(pluginToolProvider.getTools())
+        addAll(pluginToolProvider.getTools(assistant.id))
 
         // 记忆：助手开着就有，酒馆模式不额外剥夺
         if (assistant.enableMemory) {
@@ -2432,7 +2432,7 @@ class ChatService(
                     )
                 }
                 // 插件工具（QuickJS 沙箱）
-                addAll(pluginToolProvider.getTools())
+                addAll(pluginToolProvider.getTools(assistant.id))
                 mcpTools.forEach { (serverId, serverName, tool) ->
                     add(
                         Tool(

@@ -47,11 +47,14 @@ class PluginScanner(
     /**
      * 扫描所有插件
      */
-    fun scanPlugins(): List<PluginInfo> {
+    fun scanPlugins(): List<PluginInfo> = scanPluginsOrNull().orEmpty()
+
+    /** 无法列目录时不能把所有插件当成已卸载。 */
+    internal fun scanPluginsOrNull(): List<PluginInfo>? {
         val dir = pluginsDir
         android.util.Log.i("PluginScanner", "scanPlugins: dir=${dir.absolutePath}, exists=${dir.exists()}, isDir=${dir.isDirectory}")
         if (!dir.exists() || !dir.isDirectory) {
-            return emptyList()
+            return if (!dir.exists() && dir.parentFile?.canRead() == true) emptyList() else null
         }
         val subDirs = dir.listFiles { file -> file.isDirectory }
         android.util.Log.i("PluginScanner", "scanPlugins: found ${subDirs?.size ?: 0} subdirectories")
@@ -60,7 +63,6 @@ class PluginScanner(
         }
         return subDirs
             ?.mapNotNull { pluginDir -> loadPluginInfo(pluginDir) }
-            ?: emptyList()
     }
 
     /**
@@ -95,9 +97,24 @@ class PluginScanner(
                 ),
                 directory = pluginDir,
                 isEnabled = false,
-                loadError = e.message,
+                loadError = e.message ?: e.javaClass.simpleName,
             )
         }
+    }
+
+    private fun isSafePluginId(pluginId: String): Boolean {
+        if (pluginId.isBlank() || pluginId == "." || pluginId == "..") return false
+        if (pluginId.contains('/') || pluginId.contains('\\') || pluginId.contains('\u0000') || pluginId.contains("..")) {
+            return false
+        }
+        return true
+    }
+
+    private fun resolvePluginDirSafely(baseDir: File, pluginId: String): File? {
+        if (!isSafePluginId(pluginId)) return null
+        val canonicalBase = baseDir.canonicalFile
+        val target = File(canonicalBase, pluginId).canonicalFile
+        return if (target.parentFile == canonicalBase) target else null
     }
 
     /**
@@ -106,8 +123,8 @@ class PluginScanner(
      * 调用方确认后应调用 [completeImport] 完成导入；取消时应清理临时目录。
      */
     fun previewFromZip(uri: Uri): Result<Pair<PluginManifest, File>> {
+        val tempFile = File(context.cacheDir, "plugin_preview_${System.currentTimeMillis()}.zip")
         return try {
-            val tempFile = File(context.cacheDir, "plugin_preview_${System.currentTimeMillis()}.zip")
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(tempFile).use { output ->
                     input.copyTo(output)
@@ -119,17 +136,21 @@ class PluginScanner(
 
             val manifestFile = findManifest(tempDir)
                 ?: run {
-                    tempFile.delete()
                     tempDir.deleteRecursively()
                     return Result.failure(IllegalArgumentException("manifest.json not found"))
                 }
 
             val manifest = parseManifest(manifestFile.readText(), manifestFile.parentFile?.name ?: "st_extension")
+            if (!isSafePluginId(manifest.id)) {
+                tempDir.deleteRecursively()
+                return Result.failure(IllegalArgumentException("invalid plugin id: ${manifest.id}"))
+            }
 
-            // 预览阶段保留 tempFile 和 tempDir，供后续 completeImport 使用
             Result.success(manifest to tempDir)
         } catch (e: Exception) {
             Result.failure(e)
+        } finally {
+            tempFile.delete()
         }
     }
 
@@ -140,6 +161,12 @@ class PluginScanner(
      */
     fun completeImport(manifest: PluginManifest, tempDir: File): Result<PluginInfo> {
         return try {
+            val pluginDir = resolvePluginDirSafely(ensurePluginsDir(), manifest.id)
+                ?: run {
+                    tempDir.deleteRecursively()
+                    return Result.failure(IllegalArgumentException("invalid plugin id: ${manifest.id}"))
+                }
+
             val existingPlugins = scanPlugins()
             if (existingPlugins.any { it.manifest.id == manifest.id }) {
                 tempDir.deleteRecursively()
@@ -158,7 +185,6 @@ class PluginScanner(
                 return Result.failure(IllegalArgumentException("entry file not found: ${manifest.entry}"))
             }
 
-            val pluginDir = File(ensurePluginsDir(), manifest.id)
             android.util.Log.i("PluginScanner", "completeImport: target=${pluginDir.absolutePath}")
             if (pluginDir.exists()) {
                 pluginDir.deleteRecursively()
@@ -183,7 +209,7 @@ class PluginScanner(
      * 删除插件
      */
     fun deletePlugin(pluginId: String): Boolean {
-        val pluginDir = File(pluginsDir, pluginId)
+        val pluginDir = resolvePluginDirSafely(pluginsDir, pluginId) ?: return false
         return if (pluginDir.exists()) {
             pluginDir.deleteRecursively()
         } else {
@@ -204,7 +230,7 @@ class PluginScanner(
     private fun parseManifest(content: String, fallbackId: String): PluginManifest {
         val obj = json.parseToJsonElement(content) as? JsonObject
         val isSillyTavern = obj != null &&
-            (obj.containsKey("display_name") || (obj.containsKey("js") && !obj.containsKey("name")))
+            ("display_name" in obj || (("js" in obj || "css" in obj) && "name" !in obj))
         return if (isSillyTavern) {
             json.decodeFromString(SillyTavernManifest.serializer(), content).toPluginManifest(fallbackId)
         } else {

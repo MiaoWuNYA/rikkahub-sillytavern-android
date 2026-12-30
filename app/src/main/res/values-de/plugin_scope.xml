@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugin_scope_title">Assistenten und Charakterkarten</string>
+    <string name="plugin_scope_master">Plugin aktivieren</string>
+    <string name="plugin_scope_hint">Der Hauptschalter steuert das gesamte Plugin. Die Auswahl darunter gilt für Tools, Prompts, Regex-Regeln, Skripte, Stile, Nachrichtenschaltflächen und Mini-Apps. Anbieter, Einstellungspatches und Plugin-Daten werden weiterhin in der gesamten App gemeinsam genutzt.</string>
+    <string name="plugin_scope_all">Alle Assistenten und Charakterkarten</string>
+    <string name="plugin_scope_only">Nur für ausgewählte Einträge aktivieren</string>
+    <string name="plugin_scope_except">Für alle außer den ausgewählten Einträgen aktivieren</string>
+    <string name="plugin_scope_only_count">Nur für die Auswahl aktiviert (%1$d)</string>
+    <string name="plugin_scope_except_count">Für alle außer der Auswahl aktiviert (%1$d)</string>
+    <string name="plugin_scope_search">Nach Namen suchen</string>
+    <string name="plugin_scope_assistant">Assistent · %1$s</string>
+    <string name="plugin_scope_card">Charakterkarte · %1$s</string>
+    <string name="plugin_scope_clear">Auswahl aufheben</string>
+    <string name="plugin_scope_empty">Keine passenden Assistenten oder Charakterkarten</string>
+    <string name="plugin_scope_error">Die Auswahl konnte nicht gespeichert werden. Versuche es erneut.</string>
+    <string name="plugin_scope_unavailable">Diese Mini-App ist für den aktuellen Assistenten oder die aktuelle Charakterkarte nicht verfügbar. Prüfe die Plugin-Einstellungen.</string>
+    <string name="plugin_empty_title">Keine Plugins installiert</string>
+    <string name="plugin_empty_hint">Wähle eine ZIP-Datei mit %1$s und dem Startskript aus. Eine JSON-Datei allein lässt sich nicht importieren.</string>
+    <string name="plugin_empty_import">Plugin aus ZIP-Datei importieren</string>
+    <string name="plugin_empty_directory">Installationsort: Gemeinsamer Speicher/%1$s/&lt;Plugin-ID&gt;/</string>
+</resources>

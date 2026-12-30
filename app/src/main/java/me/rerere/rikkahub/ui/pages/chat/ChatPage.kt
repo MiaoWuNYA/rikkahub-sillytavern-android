@@ -595,21 +595,27 @@ private fun ChatPageContent(
         AssistantBackground(setting = setting, modifier = Modifier.hazeSource(hazeState))
     val pluginManager: me.rerere.rikkahub.plugin.manager.PluginManager = koinInject()
     val pluginList by pluginManager.plugins.collectAsStateWithLifecycle()
-    val pluginMessageActions = remember(pluginList) {
-        pluginList.filter { it.isEnabled }.flatMap { it.manifest.messageActions }
+    val chatAssistant = setting.getAssistantOf(conversation)
+    val activePlugins = remember(pluginList, chatAssistant.id) {
+        pluginList.filter { it.isActiveFor(chatAssistant.id) }
+    }
+    val pluginMessageActions = remember(activePlugins) {
+        activePlugins.flatMap { it.manifest.messageActions }
     }
 
     // WebView 工具条点按钮 → 原生菜单；处理完清空避免重复触发
     var proxyMenu by remember { mutableStateOf<String?>(null) }
     val pageScope = rememberCoroutineScope()
-    val chatAssistant = setting.getAssistantOf(conversation)
     // 对话兼容模式：整块消息区交给单个 WebView，标题栏与输入栏保持原生
     val frontendCardPreferredNow = remember(setting, conversation) {
         resolveFrontendCardMode(setting, conversation)
     }
-    var frontendScriptsJson by remember { mutableStateOf("[]") }
-    LaunchedEffect(frontendCardPreferredNow, pluginList) {
-        frontendScriptsJson = if (frontendCardPreferredNow) pluginManager.buildFrontendScriptsJson() else "[]"
+    val frontendPlugins = remember(activePlugins) { activePlugins.filter { it.manifest.frontend != null } }
+    var frontendScriptsJson by remember(chatAssistant.id, frontendCardPreferredNow, frontendPlugins) { mutableStateOf("[]") }
+    LaunchedEffect(chatAssistant.id, frontendCardPreferredNow, frontendPlugins) {
+        if (frontendCardPreferredNow && frontendPlugins.isNotEmpty()) {
+            frontendScriptsJson = pluginManager.buildFrontendScriptsJson(chatAssistant.id)
+        }
     }
     var webActionIndex by remember { mutableStateOf<Int?>(null) }
     var webCopyMessage by remember { mutableStateOf<UIMessage?>(null) }

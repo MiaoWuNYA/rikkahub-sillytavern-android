@@ -57,7 +57,7 @@ private const val READ_MAX_RETRIES = 3
 private var settingsDataStore: DataStore<Preferences>? = null
 
 // 进程内单例, 同一文件只能存在一个 DataStore 实例
-private val Context.settingsStore: DataStore<Preferences>
+internal val Context.settingsStore: DataStore<Preferences>
     get() = settingsDataStore ?: synchronized(SettingsStore::class) {
         settingsDataStore ?: createSettingsDataStore(applicationContext).also { settingsDataStore = it }
     }
@@ -238,12 +238,18 @@ class SettingsStore internal constructor(
         val GROUP_CHATS = stringPreferencesKey("group_chats")
 
         // Uses the same DataStore singleton without starting settings flows or requiring Koin.
-        internal suspend fun restoreBeforeInitialization(context: Context, settings: Settings, launchCount: Int) {
+        internal suspend fun restoreBeforeInitialization(
+            context: Context,
+            settings: Settings,
+            launchCount: Int,
+            pluginScopes: Map<String, me.rerere.rikkahub.plugin.model.PluginScope> = emptyMap(),
+        ) {
             require(!settings.init) { "Cannot restore uninitialized settings" }
             // 启动次数和设置在同一次写入里落盘
             context.settingsStore.edit { preferences ->
                 preferences[LAUNCH_COUNT] = launchCount
                 preferences.putSettings(settings.normalized())
+                me.rerere.rikkahub.plugin.repository.PluginScopes.restore(preferences, pluginScopes)
             }
         }
     }

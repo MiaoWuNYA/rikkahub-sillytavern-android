@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugin_scope_title">Ассистенты и карточки персонажей</string>
+    <string name="plugin_scope_master">Включить плагин</string>
+    <string name="plugin_scope_hint">Главный переключатель управляет всем плагином. Выбор ниже действует на инструменты, промпты, правила с регулярными выражениями, скрипты, стили, кнопки сообщений и мини-приложения. Провайдеры, патчи настроек и данные плагина остаются общими для всего приложения.</string>
+    <string name="plugin_scope_all">Все ассистенты и карточки персонажей</string>
+    <string name="plugin_scope_only">Включить только для выбранных</string>
+    <string name="plugin_scope_except">Включить для всех, кроме выбранных</string>
+    <string name="plugin_scope_only_count">Включено только для выбранных (%1$d)</string>
+    <string name="plugin_scope_except_count">Включено для всех, кроме выбранных (%1$d)</string>
+    <string name="plugin_scope_search">Поиск по имени ассистента или названию карточки</string>
+    <string name="plugin_scope_assistant">Ассистент · %1$s</string>
+    <string name="plugin_scope_card">Карточка персонажа · %1$s</string>
+    <string name="plugin_scope_clear">Снять выделение</string>
+    <string name="plugin_scope_empty">Подходящих ассистентов и карточек персонажей нет</string>
+    <string name="plugin_scope_error">Не удалось сохранить выбор. Повторите попытку.</string>
+    <string name="plugin_scope_unavailable">Это мини-приложение недоступно для текущего ассистента или карточки персонажа. Проверьте настройки плагина.</string>
+    <string name="plugin_empty_title">Нет установленных плагинов</string>
+    <string name="plugin_empty_hint">Выберите ZIP-архив с файлом %1$s и скриптом запуска. Импорт отдельного файла JSON не поддерживается.</string>
+    <string name="plugin_empty_import">Импортировать плагин из ZIP</string>
+    <string name="plugin_empty_directory">Папка установки: общее хранилище/%1$s/&lt;ID плагина&gt;/</string>
+</resources>

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugin_scope_title">対象のアシスタントとキャラクターカード</string>
+    <string name="plugin_scope_master">プラグインを有効にする</string>
+    <string name="plugin_scope_hint">メインスイッチをオフにすると、プラグイン全体が無効になります。下の選択はツール、プロンプト、正規表現ルール、スクリプト、スタイル、メッセージボタン、ミニアプリに適用されます。プロバイダー、設定パッチ、プラグインのデータは引き続きアプリ全体で共有されます。</string>
+    <string name="plugin_scope_all">すべてのアシスタントとキャラクターカード</string>
+    <string name="plugin_scope_only">選択した項目のみで有効にする</string>
+    <string name="plugin_scope_except">選択した項目以外で有効にする</string>
+    <string name="plugin_scope_only_count">選択した %1$d 件のみで有効</string>
+    <string name="plugin_scope_except_count">選択した %1$d 件以外で有効</string>
+    <string name="plugin_scope_search">アシスタント名またはカード名で検索</string>
+    <string name="plugin_scope_assistant">アシスタント · %1$s</string>
+    <string name="plugin_scope_card">キャラクターカード · %1$s</string>
+    <string name="plugin_scope_clear">選択を解除</string>
+    <string name="plugin_scope_empty">一致するアシスタントやキャラクターカードはありません</string>
+    <string name="plugin_scope_error">選択内容を保存できませんでした。もう一度お試しください。</string>
+    <string name="plugin_scope_unavailable">現在のアシスタントまたはキャラクターカードでは、このミニアプリを使用できません。プラグインの設定を確認してください。</string>
+    <string name="plugin_empty_title">プラグインがありません</string>
+    <string name="plugin_empty_hint">%1$s と起動スクリプトを含む ZIP ファイルを選択してください。JSON ファイル単体ではインポートできません。</string>
+    <string name="plugin_empty_import">プラグイン ZIP をインポート</string>
+    <string name="plugin_empty_directory">インストール先：共有ストレージ/%1$s/&lt;プラグイン ID&gt;/</string>
+</resources>
