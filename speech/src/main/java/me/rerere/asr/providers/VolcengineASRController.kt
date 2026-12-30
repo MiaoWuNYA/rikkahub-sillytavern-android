@@ -49,7 +49,12 @@ class VolcengineASRController(
     private val httpClient: OkHttpClient,
     private val provider: ASRProviderSetting.Volcengine
 ) : ASRController {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate + kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
+            Log.e(TAG, "Volcengine ASR coroutine error", e)
+            setError(e.message ?: "Microphone initialization failed")
+        }
+    )
 
     private val _state = MutableStateFlow(ASRState(isAvailable = true))
     override val state: StateFlow<ASRState> = _state.asStateFlow()
@@ -190,6 +195,7 @@ class VolcengineASRController(
             _state.update {
                 it.copy(
                     transcript = text ?: it.transcript,
+                    transcriptStatus = if (text != null) VolcengineASRProtocol.transcriptStatus(response) else it.transcriptStatus,
                     voiceTurn = VolcengineASRProtocol.voiceTurn(it.voiceTurn, response.result),
                 )
             }
@@ -209,28 +215,34 @@ class VolcengineASRController(
     private fun startRecorder(socket: WebSocket) {
         recorderJob?.cancel()
         recorderJob = scope.launch(Dispatchers.IO) {
-            val minBufferSize = AudioRecord.getMinBufferSize(
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            val chunkSize = (SAMPLE_RATE * 2 * 200 / 1000).coerceAtLeast(minBufferSize)
-
-            val recorder = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                chunkSize * 2
-            )
-            audioRecord = recorder
-
+            var recorder: AudioRecord? = null
             try {
+                val minBufferSize = AudioRecord.getMinBufferSize(
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                check(minBufferSize > 0) { "Invalid AudioRecord minBufferSize: $minBufferSize" }
+                val chunkSize = (SAMPLE_RATE * 2 * 200 / 1000).coerceAtLeast(minBufferSize)
+
+                val created = AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    chunkSize * 2
+                )
+                check(created.state == AudioRecord.STATE_INITIALIZED) {
+                    created.release()
+                    "AudioRecord failed to initialize"
+                }
+                recorder = created
+                audioRecord = created
                 ensureActive()
-                recorder.startRecording()
+                created.startRecording()
                 val buffer = ByteArray(chunkSize)
                 while (isActive) {
-                    val read = recorder.read(buffer, 0, buffer.size)
+                    val read = created.read(buffer, 0, buffer.size)
                     if (read > 0) {
                         val amplitude = calculateRmsAmplitude(buffer, read)
                         _state.update { it.copy(amplitudes = it.amplitudes.appendAmplitude(amplitude)) }
@@ -249,9 +261,11 @@ class VolcengineASRController(
                     if (webSocket === socket) setError(e.message ?: "Audio recording failed")
                 }
             } finally {
-                runCatching { recorder.stop() }
-                runCatching { recorder.release() }
-                if (audioRecord === recorder) audioRecord = null
+                recorder?.let { r ->
+                    runCatching { r.stop() }
+                    runCatching { r.release() }
+                    if (audioRecord === r) audioRecord = null
+                }
             }
         }
     }

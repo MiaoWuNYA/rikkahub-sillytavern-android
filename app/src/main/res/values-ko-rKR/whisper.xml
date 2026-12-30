@@ -1,0 +1,8 @@
+<resources>
+    <string name="setting_asr_whisper_dictation">채팅 음성 입력 전용</string>
+    <string name="setting_asr_whisper_dictation_desc">‘중지’를 누르면 녹음 파일이 선택한 제공자에게 업로드됩니다. 12분 30초가 지나면 녹음이 자동으로 중지되고 파일이 업로드됩니다. 텍스트 변환 결과를 기다리는 동안 ‘취소’를 눌러 대기를 중단할 수 있습니다. 음성 및 영상 통화에는 실시간 음성 인식을 지원하는 제공자가 필요합니다.</string>
+    <string name="setting_asr_whisper_url_desc">OpenAI 호환 API의 기본 URL(필요한 경우 /v1 포함) 또는 /audio/transcriptions로 끝나는 전체 URL을 입력하세요. 호스트 이름만 입력하면 /v1/audio/transcriptions 경로가 사용됩니다.</string>
+    <string name="setting_asr_whisper_key_desc">OpenAI를 사용할 때는 필수입니다. 인증이 필요 없는 자체 호스팅 서비스라면 비워 두세요.</string>
+    <string name="setting_asr_whisper_model_desc">whisper-1, gpt-4o-transcribe 또는 제공자가 지정한 모델 ID를 입력하세요.</string>
+    <string name="whisper_call_unsupported">Whisper(HTTP)는 채팅 음성 입력만 지원합니다. 통화하려면 실시간 음성 인식을 지원하는 제공자를 선택하세요.</string>
+</resources>

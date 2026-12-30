@@ -1,0 +1,8 @@
+<resources>
+    <string name="setting_asr_whisper_dictation">僅供聊天時語音輸入</string>
+    <string name="setting_asr_whisper_dictation_desc">點選「停止」後，錄音會上傳至所選的供應商。錄滿 12 分 30 秒後會自動停止並上傳。等待轉錄時，可點選「取消」停止等待。語音和視訊通話需使用支援即時轉錄的服務。</string>
+    <string name="setting_asr_whisper_url_desc">請輸入與 OpenAI 相容的 API 基底網址（視需要加上 /v1），或以 /audio/transcriptions 結尾的完整網址。若只輸入主機名稱，預設會使用 /v1/audio/transcriptions。</string>
+    <string name="setting_asr_whisper_key_desc">使用 OpenAI 時必填。若自行架設的服務不需要驗證身分，可留空。</string>
+    <string name="setting_asr_whisper_model_desc">請輸入 whisper-1、gpt-4o-transcribe 或供應商指定的模型 ID。</string>
+    <string name="whisper_call_unsupported">Whisper（HTTP）僅支援聊天時的語音輸入。通話時，請改用支援即時轉錄的語音辨識服務。</string>
+</resources>

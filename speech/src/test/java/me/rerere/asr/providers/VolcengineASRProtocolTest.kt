@@ -5,6 +5,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.asr.ASRProviderSetting
 import me.rerere.asr.ASRVoiceTurn
+import me.rerere.asr.TranscriptStatus
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -13,6 +14,17 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
 class VolcengineASRProtocolTest {
+    @Test fun `call requires the entire transcript to be definite`() {
+        fun status(lastDefinite: Boolean): TranscriptStatus {
+            val result = Json.parseToJsonElement(
+                """{"utterances":[{"definite":true},{"definite":$lastDefinite}]}"""
+            ).jsonObject
+            return VolcengineASRProtocol.transcriptStatus(VolcengineASRProtocol.Response(result, false))
+        }
+        assertEquals(TranscriptStatus.Pending, status(false))
+        assertEquals(TranscriptStatus.Final, status(true))
+    }
+
     @Test fun `request enables second pass VAD and clamps silence duration`() {
         for ((duration, expected) in listOf(800 to 800, 0 to 300, 9000 to 5000)) {
             val frame = VolcengineASRProtocol.initialFrame(ASRProviderSetting.Volcengine(silenceDurationMs = duration))

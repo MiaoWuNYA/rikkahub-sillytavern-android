@@ -13,6 +13,10 @@ sealed class ASRProviderSetting {
     val supportsServerVadVoiceMode: Boolean
         get() = this is OpenAIRealtime || this is DashScope || this is Volcengine
 
+    // VoiceCallService needs transcripts while the microphone is still open.
+    val supportsVoiceCalls: Boolean
+        get() = this !is OpenAIWhisper
+
     abstract fun copyProvider(
         id: Uuid = this.id,
         name: String = this.name,
@@ -42,6 +46,20 @@ sealed class ASRProviderSetting {
                 name = name,
             )
         }
+    }
+
+    @Serializable
+    @SerialName("openai_whisper")
+    data class OpenAIWhisper(
+        override val id: Uuid = Uuid.random(),
+        override val name: String = "OpenAI Whisper (HTTP)",
+        val apiKey: String = "",
+        val baseUrl: String = "https://api.openai.com/v1",
+        val model: String = "whisper-1",
+        val language: String = "",
+        val prompt: String = "",
+    ) : ASRProviderSetting() {
+        override fun copyProvider(id: Uuid, name: String) = copy(id = id, name = name)
     }
 
     @Serializable
@@ -178,6 +196,7 @@ sealed class ASRProviderSetting {
         val Types by lazy {
             listOf(
                 OpenAIRealtime::class,
+                OpenAIWhisper::class,
                 DashScope::class,
                 Volcengine::class,
                 MiMo::class,

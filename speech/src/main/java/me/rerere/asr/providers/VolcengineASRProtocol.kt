@@ -12,6 +12,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import me.rerere.asr.ASRProviderSetting
 import me.rerere.asr.ASRVoiceTurn
+import me.rerere.asr.TranscriptStatus
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -79,6 +80,17 @@ internal object VolcengineASRProtocol {
         if (type == 15) return Response(null, true, "ASR error $code: $text")
         val json = if (text.isBlank()) null else Json.parseToJsonElement(text).jsonObject
         return Response(json?.get("result")?.jsonObject, flags and 2 != 0 || sequence < 0)
+    }
+
+    fun transcriptStatus(response: Response): TranscriptStatus {
+        if (response.isLast) return TranscriptStatus.Final
+        val utterances = response.result?.get("utterances")?.jsonArray
+        if (utterances.isNullOrEmpty()) return TranscriptStatus.Local
+        return if (utterances.all { it.jsonObject["definite"]?.jsonPrimitive?.booleanOrNull == true }) {
+            TranscriptStatus.Final
+        } else {
+            TranscriptStatus.Pending
+        }
     }
 
     fun voiceTurn(current: ASRVoiceTurn, result: JsonObject?): ASRVoiceTurn {

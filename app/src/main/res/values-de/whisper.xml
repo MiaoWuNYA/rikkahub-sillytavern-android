@@ -1,0 +1,8 @@
+<resources>
+    <string name="setting_asr_whisper_dictation">Nur zum Diktieren im Chat</string>
+    <string name="setting_asr_whisper_dictation_desc">Tippe auf „Stopp“, um die Aufnahme an deinen Anbieter zu senden. Nach 12 Minuten und 30 Sekunden wird die Aufnahme automatisch beendet und hochgeladen. Mit „Abbrechen“ beendest du das Warten auf die Transkription. Für Sprach- und Videoanrufe brauchst du einen Anbieter mit Echtzeit-Transkription.</string>
+    <string name="setting_asr_whisper_url_desc">Gib die Basis-URL einer OpenAI-kompatiblen API (bei Bedarf mit /v1) oder eine vollständige URL mit der Endung /audio/transcriptions ein. Wenn du nur den Hostnamen angibst, wird der Pfad /v1/audio/transcriptions verwendet.</string>
+    <string name="setting_asr_whisper_key_desc">Für OpenAI ist ein Schlüssel erforderlich. Bei einem selbst gehosteten Dienst ohne Authentifizierung kannst du das Feld leer lassen.</string>
+    <string name="setting_asr_whisper_model_desc">Gib whisper-1, gpt-4o-transcribe oder die von deinem Anbieter angegebene Modell-ID ein.</string>
+    <string name="whisper_call_unsupported">Whisper (HTTP) unterstützt nur das Diktieren im Chat. Wähle für Anrufe einen Anbieter mit Spracherkennung in Echtzeit.</string>
+</resources>

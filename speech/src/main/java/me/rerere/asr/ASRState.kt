@@ -8,6 +8,9 @@ enum class ASRStatus {
     Error
 }
 
+/** Applies to the entire transcript, including turns after the first [ASRVoiceTurn]. */
+enum class TranscriptStatus { Local, Pending, Final }
+
 data class ASRState(
     val status: ASRStatus = ASRStatus.Idle,
     val isAvailable: Boolean = false,
@@ -15,6 +18,7 @@ data class ASRState(
     val errorMessage: String? = null,
     val amplitudes: List<Float> = emptyList(),
     val voiceTurn: ASRVoiceTurn = ASRVoiceTurn(),
+    val transcriptStatus: TranscriptStatus = TranscriptStatus.Local,
 ) {
     val isRecording: Boolean
         get() = status == ASRStatus.Connecting || status == ASRStatus.Listening || status == ASRStatus.Stopping

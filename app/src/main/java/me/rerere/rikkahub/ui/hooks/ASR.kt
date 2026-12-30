@@ -18,8 +18,10 @@ import me.rerere.asr.ASRState
 import me.rerere.asr.providers.DashScopeASRController
 import me.rerere.asr.providers.MiMoASRController
 import me.rerere.asr.providers.OpenAIRealtimeASRController
+import me.rerere.asr.providers.OpenAIWhisperASRController
 import me.rerere.asr.providers.StepASRController
 import me.rerere.asr.providers.VolcengineASRController
+import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
 import okhttp3.OkHttpClient
@@ -32,13 +34,10 @@ fun rememberCustomAsrState(): CustomAsrState {
     val httpClient = koinInject<OkHttpClient>()
     val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
 
-    val asrState = remember {
-        CustomAsrStateImpl(context.applicationContext, httpClient)
-    }
-
-    DisposableEffect(settings.selectedASRProviderId, settings.asrProviders) {
-        asrState.updateProvider(settings.getSelectedASRProvider())
-        onDispose { }
+    // Change the CompositionLocal value with its StateFlow, including when switching from no provider.
+    val provider = settings.getSelectedASRProvider()
+    val asrState = remember(context, httpClient, provider) {
+        CustomAsrStateImpl(context.applicationContext, httpClient, provider)
     }
 
     DisposableEffect(asrState) {
@@ -52,8 +51,10 @@ fun rememberCustomAsrState(): CustomAsrState {
 
 interface CustomAsrState {
     val state: StateFlow<ASRState>
+    val isBatchDictation: Boolean get() = false
     fun start(onTranscriptChange: (String) -> Unit)
     fun stop()
+    fun cancelDictation() {}
     fun cleanup()
 }
 
@@ -65,18 +66,16 @@ fun createCustomAsrState(
     httpClient: OkHttpClient,
     settingsStore: SettingsStore,
 ): CustomAsrState {
-    val impl = CustomAsrStateImpl(context.applicationContext, httpClient)
-    impl.updateProvider(settingsStore.settingsFlow.value.getSelectedASRProvider())
-    return impl
+    val provider = settingsStore.settingsFlow.value.getSelectedASRProvider()
+    check(provider?.supportsVoiceCalls != false) { context.getString(R.string.whisper_call_unsupported) }
+    return CustomAsrStateImpl(context.applicationContext, httpClient, provider)
 }
 
 private class CustomAsrStateImpl(
     private val context: Context,
-    private val httpClient: OkHttpClient
+    private val httpClient: OkHttpClient,
+    provider: ASRProviderSetting?,
 ) : CustomAsrState {
-    private var controller: ASRController? = null
-    private val idleState = MutableStateFlow(ASRState())
-
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
         .setAudioAttributes(
@@ -88,16 +87,9 @@ private class CustomAsrStateImpl(
         .setAcceptsDelayedFocusGain(false)
         .build()
 
-    override val state: StateFlow<ASRState>
-        get() = controller?.state ?: idleState
-
-    fun updateProvider(provider: ASRProviderSetting?) {
-        controller?.dispose()
-        controller = provider?.let { createController(it) }
-        if (controller == null) {
-            idleState.value = ASRState()
-        }
-    }
+    private val controller = provider?.let { createController(it) }
+    override val state: StateFlow<ASRState> = controller?.state ?: MutableStateFlow(ASRState())
+    override val isBatchDictation = controller is OpenAIWhisperASRController
 
     override fun start(onTranscriptChange: (String) -> Unit) {
         val result = audioManager.requestAudioFocus(audioFocusRequest)
@@ -108,17 +100,26 @@ private class CustomAsrStateImpl(
 
     override fun stop() {
         controller?.stop()
+        if (!isBatchDictation) audioManager.abandonAudioFocusRequest(audioFocusRequest)
+    }
+
+    override fun cancelDictation() {
+        if (controller !is OpenAIWhisperASRController) return
+        controller.cancel()
         audioManager.abandonAudioFocusRequest(audioFocusRequest)
     }
 
     override fun cleanup() {
         controller?.dispose()
-        controller = null
         audioManager.abandonAudioFocusRequest(audioFocusRequest)
     }
 
     private fun createController(provider: ASRProviderSetting): ASRController? {
         return when (provider) {
+            is ASRProviderSetting.OpenAIWhisper -> OpenAIWhisperASRController(context, httpClient, provider) {
+                audioManager.abandonAudioFocusRequest(audioFocusRequest)
+            }
+
             is ASRProviderSetting.OpenAIRealtime -> {
                 if (provider.apiKey.isBlank()) return null
                 OpenAIRealtimeASRController(context, httpClient, provider)

@@ -48,9 +48,8 @@ class SystemTTSProvider : TTSProvider<TTSProviderSetting.SystemTTS> {
 
                 // Create temporary file for audio output using temp directory like RikkaHubApp
                 val tempDir = context.appTempFolder
-                val audioFile = File(tempDir, "tts_${System.currentTimeMillis()}.wav")
-
                 val utteranceId = UUID.randomUUID().toString()
+                val audioFile = File(tempDir, "tts_$utteranceId.wav")
 
                 ttsInstance.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {

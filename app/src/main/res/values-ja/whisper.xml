@@ -1,0 +1,8 @@
+<resources>
+    <string name="setting_asr_whisper_dictation">チャットの音声入力専用</string>
+    <string name="setting_asr_whisper_dictation_desc">「停止」をタップすると、選択したプロバイダーに録音がアップロードされます。12 分 30 秒経過すると自動的に録音を停止してアップロードします。文字起こしの結果を待つのをやめるには「キャンセル」をタップしてください。音声通話とビデオ通話にはリアルタイムの文字起こしに対応したプロバイダーが必要です。</string>
+    <string name="setting_asr_whisper_url_desc">OpenAI 互換 API のベース URL（必要に応じて /v1 を含む）、または /audio/transcriptions で終わる完全な URL を入力してください。ホスト名のみの場合は /v1/audio/transcriptions が使われます。</string>
+    <string name="setting_asr_whisper_key_desc">OpenAI では必須です。認証が不要なセルフホストのサービスでは空欄にできます。</string>
+    <string name="setting_asr_whisper_model_desc">whisper-1、gpt-4o-transcribe、またはプロバイダーが指定するモデル ID を入力してください。</string>
+    <string name="whisper_call_unsupported">Whisper（HTTP）はチャットの音声入力専用です。通話にはリアルタイムの文字起こしに対応した音声認識プロバイダーを選択してください。</string>
+</resources>
