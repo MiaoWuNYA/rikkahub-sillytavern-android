@@ -7,6 +7,23 @@ import org.junit.Test
 
 class ChatCompletionsStreamDecoderNullTest {
     @Test
+    fun `unrecognized annotations do not interrupt text or drop known citations`() {
+        val decoder = ChatCompletionsStreamDecoder()
+        val lines = listOf(
+            """{"choices":[{"delta":{"content":"Hi","annotations":[{"type":"future_annotation"},{},{"type":{}},{"type":"url_citation","url_citation":{"title":"source","url":"https://example.com"}}]}}]}""",
+            """{"choices":[{"delta":{"content":" there"},"finish_reason":"stop"}]}""",
+        )
+        val chunks = lines.flatMap { decoder.accept(SseEvent(data = it)).chunks } + decoder.onClosed()
+
+        assertEquals("Hi there", chunks.filterIsInstance<StreamChunk.TextDelta>().joinToString("") { it.text })
+        assertEquals(
+            listOf(me.rerere.ai.ui.UIMessageAnnotation.UrlCitation(title = "source", url = "https://example.com")),
+            chunks.filterIsInstance<StreamChunk.Annotations>().flatMap { it.annotations },
+        )
+        assertEquals("stop", chunks.filterIsInstance<StreamChunk.Finish>().single().finishReason)
+    }
+
+    @Test
     fun `explicit null fields from compatible relays do not break decoding`() {
         val decoder = ChatCompletionsStreamDecoder()
         val lines = listOf(

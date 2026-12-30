@@ -179,15 +179,15 @@ internal class ChatCompletionsStreamDecoder(
 
     private fun parseAnnotations(array: JsonArray): List<UIMessageAnnotation> = array.mapNotNull { element ->
         val annotation = element.jsonObjectOrNull ?: return@mapNotNull null
-        val type = annotation["type"]?.jsonPrimitive?.contentOrNull ?: error("type is null")
-        when (type) {
+        // Unknown or malformed metadata must not interrupt the text stream.
+        when (annotation["type"]?.jsonPrimitiveOrNull?.contentOrNull) {
             "url_citation" -> UIMessageAnnotation.UrlCitation(
                 title = annotation["url_citation"]?.jsonObjectOrNull
-                    ?.get("title")?.jsonPrimitive?.contentOrNull ?: "",
+                    ?.get("title")?.jsonPrimitiveOrNull?.contentOrNull ?: "",
                 url = annotation["url_citation"]?.jsonObjectOrNull
-                    ?.get("url")?.jsonPrimitive?.contentOrNull ?: "",
+                    ?.get("url")?.jsonPrimitiveOrNull?.contentOrNull ?: "",
             )
-            else -> error("unknown annotation type: $type")
+            else -> null
         }
     }
 
