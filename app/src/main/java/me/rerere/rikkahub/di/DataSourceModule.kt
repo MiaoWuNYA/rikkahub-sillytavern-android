@@ -51,11 +51,14 @@ import me.rerere.rikkahub.service.memoryDreamKeepAlive
 import me.rerere.search.SearchService
 import me.rerere.workspace.ProotShellRunner
 import me.rerere.workspace.WorkspaceBindMount
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.logging.HttpLoggingInterceptor
 import org.koin.dsl.module
+import org.koin.dsl.onClose
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.util.Locale
@@ -65,6 +68,8 @@ import me.rerere.rikkahub.ui.hooks.readBooleanPreference
 
 // 强制 HTTP/1.1 开关：OkHttpClient 启动时构建，协议只能此刻决定，改完要重启
 const val FORCE_HTTP1_PREFERENCE = "network_force_http1"
+
+private class SharedTransport(val client: OkHttpClient, val monitor: DefaultNetworkMonitor)
 
 val dataSourceModule = module {
     single {
@@ -309,23 +314,36 @@ val dataSourceModule = module {
         ConversationMetaGenerator(context = get(), providerManager = get(), usageRecorder = get())
     }
 
+    single {
+        val settingsStore: SettingsStore = get()
+        val pool = ConnectionPool()
+        java.net.Authenticator.setDefault(SettingsSocks5Authenticator(settingsStore))
+        fun proxySetting() = settingsStore.settingsFlow.value.networkSetting.run {
+            Triple(proxyUrl, proxyUsername, proxyPassword)
+        }
+        val appliedProxySetting = AtomicReference(proxySetting())
+        val client = OkHttpClient.Builder()
+            .connectionPool(pool)
+            .proxySelector(SettingsProxySelector(settingsStore))
+            .proxyAuthenticator(SettingsProxyAuthenticator(settingsStore))
+            .addInterceptor { chain ->
+                val current = proxySetting()
+                if (appliedProxySetting.getAndSet(current) != current) pool.evictAll()
+                chain.proceed(chain.request())
+            }
+            .build()
+        SharedTransport(client, monitorDefaultNetwork(get<Context>(), pool::evictAll))
+    } onClose { transport ->
+        transport?.monitor?.close()
+        transport?.client?.connectionPool?.evictAll()
+    }
+
     single<OkHttpClient> {
         val settingsStore: SettingsStore = get()
         val acceptLang = AcceptLanguageBuilder.fromAndroid(get())
             .build()
-        java.net.Authenticator.setDefault(SettingsSocks5Authenticator(settingsStore))
-        val initialNetworkSetting = settingsStore.settingsFlow.value.networkSetting
-        val appliedProxySetting = AtomicReference(
-            Triple(
-                initialNetworkSetting.proxyUrl,
-                initialNetworkSetting.proxyUsername,
-                initialNetworkSetting.proxyPassword,
-            )
-        )
-        lateinit var client: OkHttpClient
-        client = OkHttpClient.Builder()
-            .proxySelector(SettingsProxySelector(settingsStore))
-            .proxyAuthenticator(SettingsProxyAuthenticator(settingsStore))
+        val client = get<SharedTransport>().client.newBuilder()
+            .dispatcher(Dispatcher())
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.MINUTES)
             .writeTimeout(120, TimeUnit.SECONDS)
@@ -339,16 +357,6 @@ val dataSourceModule = module {
                 }
             }
             .addInterceptor { chain ->
-                val networkSetting = settingsStore.settingsFlow.value.networkSetting
-                val currentProxySetting = Triple(
-                    networkSetting.proxyUrl,
-                    networkSetting.proxyUsername,
-                    networkSetting.proxyPassword,
-                )
-                if (appliedProxySetting.getAndSet(currentProxySetting) != currentProxySetting) {
-                    client.connectionPool.evictAll()
-                }
-
                 val originalRequest = chain.request()
                 val requestBuilder = originalRequest.newBuilder()
                     .addHeader(HttpHeaders.AcceptLanguage, acceptLang)
@@ -425,9 +433,12 @@ val dataSourceModule = module {
     }
 
     single<HttpClient> {
+        val transport = get<SharedTransport>()
         HttpClient(OkHttp) {
             engine {
+                preconfigured = transport.client
                 config {
+                    dispatcher(Dispatcher())
                     connectTimeout(20, TimeUnit.SECONDS)
                     readTimeout(10, TimeUnit.MINUTES)
                     writeTimeout(120, TimeUnit.SECONDS)

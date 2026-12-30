@@ -116,9 +116,6 @@ private val FENCED_HTML_OPEN = Regex(
     RegexOption.IGNORE_CASE,
 )
 
-// 独占一行的闭合围栏
-private val CLOSING_FENCE_LINE = Regex("""^[ \t]*```[ \t]*$""", RegexOption.MULTILINE)
-
 // 完整 fenced 代码块：块内是代码原文，里面的 HTML 标签不能当成卡片起点
 private val FENCED_CODE_BLOCK = Regex("""```[\s\S]*?```""")
 
@@ -263,6 +260,13 @@ private val CARD_BLOCK_TAG = Regex(
     """<(main|option|statusblock|status|choice|tickbubble|dialog|panel|[A-Z][A-Z0-9_]*)\b[^>]*>""",
 )
 
+private val CLOSING_HTML_TAG = Regex("""</[a-zA-Z][\w-]*[^>]*>""")
+private val STYLE_OPEN_TAG = Regex("""<style\b""", RegexOption.IGNORE_CASE)
+private val CLASSED_TAG = Regex("""<([a-zA-Z][\w-]*)[^>]*\bclass\s*=""", RegexOption.IGNORE_CASE)
+private val CSS_IMPORT_RULE = Regex("""@import[^;]*;""", RegexOption.IGNORE_CASE)
+private val CSS_CHARSET_RULE = Regex("""@charset[^;]*;""", RegexOption.IGNORE_CASE)
+private val CSS_ROOT_SELECTOR = Regex("""^(html|body|:root)\b""", RegexOption.IGNORE_CASE)
+
 internal fun looksLikeCardMarkup(html: String): Boolean {
     if (isFullHtmlDocument(html)) return true
     val t = html.trimCardEdges()
@@ -270,61 +274,41 @@ internal fun looksLikeCardMarkup(html: String): Boolean {
     // 出现在行首的孤立自定义占位符（<TARGET>、<HOST>）不是卡片
     if (CUSTOM_TAG_LINE_START.matches(t)) return false
     // 必须有闭合标签，否则只是残缺片段
-    if (!Regex("""</[a-zA-Z][\w-]*[^>]*>""").containsMatchIn(t)) return false
-    if (CARD_BLOCK_TAG.containsMatchIn(t) &&
-        Regex("""</[a-zA-Z][\w-]*[^>]*>""").containsMatchIn(t)
-    ) return true
-    val hasStyle = Regex("""<style\b""", RegexOption.IGNORE_CASE).containsMatchIn(t)
-    if (hasStyle) return true
+    if (!CLOSING_HTML_TAG.containsMatchIn(t)) return false
+    if (CARD_BLOCK_TAG.containsMatchIn(t)) return true
+    if (STYLE_OPEN_TAG.containsMatchIn(t)) return true
     // 自定义标签包裹块状内容：酒馆卡的状态面板/UI 控件
     if (CUSTOM_TAG_WRAPPED_BLOCK.containsMatchIn(t)) return true
     val blockTags = BLOCK_TAG_AT.findAll(t).count()
-    val classedPairs = Regex("""<([a-zA-Z][\w-]*)[^>]*\bclass\s*=""", RegexOption.IGNORE_CASE)
-        .findAll(t).count()
+    val classedPairs = CLASSED_TAG.findAll(t).count()
     return blockTags >= 3 || classedPairs >= 2
 }
 
-/**
- * 判定是否为完整 HTML 文档（前端卡）：以 `<!DOCTYPE` 或 `<html` 开头，
- * 或含 `</html>` 之类的文档级闭合标签。
- */
+/** 识别文档级输入；流式输入是否已经闭合由 hasClosedCardMarkup 另行判断。 */
 fun isFullHtmlDocument(html: String): Boolean {
-    val t = normalizeNewlines(html).trimCardEdges()
-    if (t.startsWith("<!DOCTYPE", ignoreCase = true)) return true
-    if (t.startsWith("<html", ignoreCase = true)) return true
-    // 前面可能有注释/说明，往后找文档级标签
-    if (Regex("""<html[\s>]""", RegexOption.IGNORE_CASE).containsMatchIn(t) &&
-        Regex("""</html\s*>""", RegexOption.IGNORE_CASE).containsMatchIn(t)
-    ) {
-        return true
-    }
-    return false
+    if (!html.contains("<html", true) && !html.contains("<!doctype", true)) return false
+    return CardMarkup(html.trimCardEdges()).isDocument
 }
 
 /**
  * 围栏前端卡：first_mes 常是 ```html 围栏包着的完整 HTML 文档。
  * 返回 (围栏前的散文, 剥掉围栏后的文档)。
  *
- * 文档内部通常还嵌 ```yaml 状态栏，所以闭合围栏取**最后一次**行首 ```，
- * 否则文档会被第一个内嵌围栏截断。
+ * 文档与外层围栏必须均已闭合。
  */
 fun findFencedHtmlDocument(text: String): Pair<String, String>? {
     val normalized = normalizeNewlines(text)
-    val open = FENCED_HTML_OPEN.find(normalized) ?: return null
-    val afterOpen = open.range.last + 1
-    if (afterOpen >= normalized.length) return null
-
-    val rest = normalized.substring(afterOpen)
-    val close = CLOSING_FENCE_LINE.findAll(rest).lastOrNull()
-    // 没有闭合围栏时，退化为"到文本末尾"，视为完整文档
-    val doc = (if (close != null) rest.substring(0, close.range.first) else rest).trimCardEdges()
-    if (doc.isEmpty()) return null
-    if (!isFullHtmlDocument(doc)) return null
-
-    // 截到 </html>：闭合围栏取"最后一次"可能把围栏后的散文一起圈进来
-    val docEnd = doc.lastIndexOf("</html>", ignoreCase = true)
-    val finalDoc = if (docEnd >= 0) doc.substring(0, docEnd + "</html>".length) else doc
-    return normalized.substring(0, open.range.first).trimCardEdges() to finalDoc
+    for (fence in scanCardFences(normalized) ?: return null) {
+        val doc = fence.html ?: continue
+        val markup = CardMarkup(doc)
+        if (!markup.isDocument) continue
+        if (!markup.isClosed()) return null
+        val end = markup.documentEnd ?: return null
+        val prose = normalized.substring(0, fence.range.first).trimCardEdges()
+        if ('<' in prose && CardMarkup(prose).blocksNestedFences()) return null
+        return prose to doc.substring(0, end)
+    }
+    return null
 }
 
 /**
@@ -341,8 +325,6 @@ private val STYLE_BLOCK = Regex("""<style\b[^>]*>([\s\S]*?)</style\s*>""", Regex
 private val LINK_STYLESHEET = Regex("""<link\b[^>]*rel\s*=\s*["']?stylesheet["']?[^>]*>""", RegexOption.IGNORE_CASE)
 private val HEAD_BLOCK = Regex("""<head\b[^>]*>([\s\S]*?)</head\s*>""", RegexOption.IGNORE_CASE)
 private val BODY_BLOCK = Regex("""<body\b([^>]*)>([\s\S]*?)</body\s*>""", RegexOption.IGNORE_CASE)
-private val DOCTYPE = Regex("""<!DOCTYPE[^>]*>""", RegexOption.IGNORE_CASE)
-private val HTML_TAG = Regex("""</?html\b[^>]*>""", RegexOption.IGNORE_CASE)
 
 private val HEAD_KEEP = Regex("<(?:script|link)\\b[^>]*>[\\s\\S]*?</(?:script|link)>|<link\\b[^>]*/?>", RegexOption.IGNORE_CASE)
 
@@ -359,10 +341,7 @@ internal fun parseCardDocument(doc: String): CardDocument {
     val body = bodyMatch?.groupValues?.get(2)
         ?: run {
             // 没有 <body>：去掉 head/doctype/html 外壳后整段都算 body
-            normalized
-                .replace(HEAD_BLOCK, "")
-                .replace(DOCTYPE, "")
-                .replace(HTML_TAG, "")
+            CardMarkup(normalized).withoutDocumentShell().replace(HEAD_BLOCK, "")
         }
 
     // head 里只保留能生效的标签，title/meta 这类塞进文档会变成可见文本或被忽略
@@ -382,9 +361,9 @@ internal fun scopeCardCss(css: String, rootSelector: String = "#$CARD_ROOT_ID"):
     if (css.isBlank()) return ""
     val cleaned = css
         // @import 会引入外部样式表，直接剥掉
-        .replace(Regex("""@import[^;]*;""", RegexOption.IGNORE_CASE), "")
+        .replace(CSS_IMPORT_RULE, "")
         // @charset 无意义
-        .replace(Regex("""@charset[^;]*;""", RegexOption.IGNORE_CASE), "")
+        .replace(CSS_CHARSET_RULE, "")
 
     val out = StringBuilder()
     var i = 0
@@ -460,9 +439,8 @@ internal fun scopeSelectorList(selectors: String, rootSelector: String = "#$CARD
 private fun scopeSingle(selector: String, rootSelector: String): String {
     if (selector.isEmpty()) return selector
     // :root / html / body → 容器自身
-    val rootLike = Regex("""^(html|body|:root)\b""", RegexOption.IGNORE_CASE)
-    if (rootLike.containsMatchIn(selector)) {
-        return rootLike.replaceFirst(selector, rootSelector)
+    if (CSS_ROOT_SELECTOR.containsMatchIn(selector)) {
+        return CSS_ROOT_SELECTOR.replaceFirst(selector, rootSelector)
     }
     // 以 * 开头 → 容器内所有元素
     if (selector.startsWith("*")) {
