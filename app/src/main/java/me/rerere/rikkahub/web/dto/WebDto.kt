@@ -45,7 +45,9 @@ data class ForkConversationRequest(
 
 @Serializable
 data class SelectMessageNodeRequest(
-    val selectIndex: Int
+    val selectIndex: Int,
+    // Older web clients only sent the index.
+    val expectedMessageId: String? = null,
 )
 
 @Serializable

@@ -25,10 +25,12 @@ import { toConversationSummaryUpdate, useConversationList } from "~/hooks/use-co
 import { useCurrentAssistant } from "~/hooks/use-current-assistant";
 import { useFolders } from "~/hooks/use-folders";
 import { useCurrentModel } from "~/hooks/use-current-model";
+import { startConversationLoad } from "~/lib/conversation-detail";
 import { getAssistantDisplayName, getModelDisplayName } from "~/lib/display";
+import { extractErrorMessage } from "~/lib/error";
 import { convertConversationToMarkdown, downloadMarkdown } from "~/lib/export-markdown";
 import { cn } from "~/lib/utils";
-import api, { sse } from "~/services/api";
+import api, { ApiError, sse } from "~/services/api";
 import { useChatInputStore, useAppStore } from "~/stores";
 import { WorkbenchHost } from "~/components/workbench/workbench-host";
 import {
@@ -44,6 +46,7 @@ import {
   type ConversationErrorEventDto,
   type ConversationSnapshotEventDto,
   type ProviderModel,
+  type SelectMessageNodeRequest,
   type Settings,
   type UIMessagePart,
 } from "~/types";
@@ -314,6 +317,8 @@ function useConversationDetail(activeId: string | null, updateSummary: Conversat
   const [detail, setDetail] = React.useState<ConversationDto | null>(null);
   const [detailLoading, setDetailLoading] = React.useState(false);
   const [detailError, setDetailError] = React.useState<string | null>(null);
+  const [refreshToken, refreshDetail] = React.useReducer((token: number) => token + 1, 0);
+  const subscription = React.useRef<AbortSignal | null>(null);
 
   const resetDetail = React.useCallback(() => {
     setDetail(null);
@@ -327,34 +332,30 @@ function useConversationDetail(activeId: string | null, updateSummary: Conversat
       return;
     }
 
-    let mounted = true;
     setDetailLoading(true);
     setDetailError(null);
 
-    const abortController = new AbortController();
-
-    api
-      .get<ConversationDto>(`conversations/${activeId}`)
-      .then((data) => {
-        if (!mounted) return;
+    const load = startConversationLoad(
+      (signal) => api.get<ConversationDto>(`conversations/${activeId}`, { signal }),
+      (data) => {
         setDetail(data);
         updateSummary(toConversationSummaryUpdate(data));
-      })
-      .catch((err: Error) => {
-        if (!mounted) return;
+        setDetailError(null);
+        setDetailLoading(false);
+      },
+      (err) => {
         setDetailError(err.message || t("conversations.errors.load_detail_failed"));
         setDetail(null);
-      })
-      .finally(() => {
-        if (!mounted) return;
         setDetailLoading(false);
-      });
+      },
+    );
+    subscription.current = load.signal;
 
     void sse<ConversationStreamEvent>(
       `conversations/${activeId}/stream`,
       {
         onMessage: ({ event, data }) => {
-          if (!mounted) return;
+          if (load.signal.aborted) return;
 
           if (event === "error" && data.type === "error") {
             toast.error(data.message);
@@ -363,10 +364,7 @@ function useConversationDetail(activeId: string | null, updateSummary: Conversat
 
           if (event === "snapshot" && data.type === "snapshot") {
             useAppStore.getState().setClockOffset(data.serverTime);
-            setDetail(data.conversation);
-            updateSummary(toConversationSummaryUpdate(data.conversation));
-            setDetailError(null);
-            setDetailLoading(false);
+            load.onSnapshot(data.conversation);
             return;
           }
 
@@ -386,18 +384,34 @@ function useConversationDetail(activeId: string | null, updateSummary: Conversat
           setDetailLoading(false);
         },
         onError: (streamError) => {
-          if (!mounted) return;
+          if (load.signal.aborted) return;
           console.error("Conversation detail SSE error:", streamError);
         },
       },
-      { signal: abortController.signal },
+      { signal: load.signal },
     );
 
-    return () => {
-      mounted = false;
-      abortController.abort();
-    };
-  }, [activeId, resetDetail, t, updateSummary]);
+    return load.close;
+  }, [activeId, refreshToken, resetDetail, t, updateSummary]);
+
+  const handleSelectBranch = React.useCallback(
+    async (nodeId: string, request: SelectMessageNodeRequest) => {
+      const signal = subscription.current;
+      if (!activeId || !signal || signal.aborted) return;
+      try {
+        await api.post(`conversations/${activeId}/nodes/${nodeId}/select`, request);
+      } catch (error) {
+        if (signal.aborted) return;
+        if (error instanceof ApiError && error.code === 409) {
+          toast.error(t("conversations.errors.branch_changed"));
+          refreshDetail();
+          return;
+        }
+        toast.error(extractErrorMessage(error, t("conversations.errors.select_branch_failed")));
+      }
+    },
+    [activeId, t],
+  );
 
   const selectedNodeMessages = React.useMemo<SelectedNodeMessage[]>(() => {
     if (!detail) return [];
@@ -413,6 +427,7 @@ function useConversationDetail(activeId: string | null, updateSummary: Conversat
     detailError,
     selectedNodeMessages,
     resetDetail,
+    handleSelectBranch,
   };
 }
 
@@ -570,7 +585,7 @@ const ConversationTimeline = React.memo(
     onDelete: (messageId: string) => Promise<void>;
     onFork: (messageId: string) => Promise<void>;
     onRegenerate: (messageId: string) => Promise<void>;
-    onSelectBranch: (nodeId: string, selectIndex: number) => Promise<void>;
+    onSelectBranch: (nodeId: string, request: SelectMessageNodeRequest) => Promise<void>;
     onToolApproval: (
       toolCallId: string,
       approved: boolean,
@@ -741,7 +756,7 @@ function ConversationsPageInner() {
   const [homeDraftId, setHomeDraftId] = React.useState(() => createHomeDraftId());
   const [editingSession, setEditingSession] = React.useState<EditingSession | null>(null);
 
-  const { detail, detailLoading, detailError, selectedNodeMessages, resetDetail } =
+  const { detail, detailLoading, detailError, selectedNodeMessages, resetDetail, handleSelectBranch } =
     useConversationDetail(activeId, updateConversationSummary);
   const { currentModel, currentProvider } = useCurrentModel(detail);
 
@@ -831,16 +846,6 @@ function ConversationsPageInner() {
       if (!activeId) return;
       await api.post<{ status: string }>(`conversations/${activeId}/regenerate`, {
         messageId,
-      });
-    },
-    [activeId],
-  );
-
-  const handleSelectBranch = React.useCallback(
-    async (nodeId: string, selectIndex: number) => {
-      if (!activeId) return;
-      await api.post<{ status: string }>(`conversations/${activeId}/nodes/${nodeId}/select`, {
-        selectIndex,
       });
     },
     [activeId],
