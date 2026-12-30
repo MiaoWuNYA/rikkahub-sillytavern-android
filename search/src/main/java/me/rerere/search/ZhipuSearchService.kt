@@ -70,7 +70,7 @@ object ZhipuSearchService : SearchService<SearchServiceOptions.ZhipuOptions> {
                 .addHeader("Authorization", "Bearer ${serviceOptions.apiKey}")
                 .build()
 
-            val response = httpClient.newCall(request).execute()
+            val response = httpClient.newCall(request).await()
             if (response.isSuccessful) {
                 val bodyRaw = response.body?.string() ?: error("Failed to get response body")
                 val response = runCatching {

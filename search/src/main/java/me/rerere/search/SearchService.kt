@@ -396,6 +396,8 @@ enum class DoubaoSearchMode {
 
 internal suspend fun Call.await(): Response {
     return suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { cancel() }
+        if (!continuation.isActive) return@suspendCancellableCoroutine
         enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 if (continuation.isActive) {
@@ -404,8 +406,8 @@ internal suspend fun Call.await(): Response {
             }
 
             override fun onResponse(call: Call, response: Response) {
-                continuation.resume(response) { cause, _, _ ->
-                    response.closeQuietly()
+                continuation.resume(response) { _, undelivered, _ ->
+                    undelivered.closeQuietly()
                 }
             }
         })

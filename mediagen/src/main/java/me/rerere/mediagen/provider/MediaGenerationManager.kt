@@ -1,6 +1,7 @@
 package me.rerere.mediagen.provider
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
@@ -31,12 +32,16 @@ class MediaGenerationManager(
     private val apiMart = ApiMartMediaGenerationProvider(client)
     private val novelAI = NovelAIMediaGenerationProvider(client)
 
+    /** [onCreated] 在切回调用方之前运行，只用于持久化已解析的结果。网络请求仍可取消。 */
     suspend fun create(
         setting: MediaGenerationProviderSetting,
         model: MediaGenerationModel,
         request: MediaGenerationRequest,
-    ): Result<MediaGenerationTask> = withContext(Dispatchers.Default) {
-        unsupportedKind(setting, model) ?: provider(setting).createUnsafe(setting, model, request)
+        onCreated: suspend (MediaGenerationTask) -> Unit = {},
+    ): Result<MediaGenerationTask> = withContext(Dispatchers.IO) {
+        // 与 executeJson 使用同一调度器，避免读取响应后又在切回 Default 时丢掉任务 ID。
+        val result = unsupportedKind(setting, model) ?: provider(setting).createUnsafe(setting, model, request)
+        result.onSuccess { task -> withContext(NonCancellable) { onCreated(task) } }
     }
 
     suspend fun query(

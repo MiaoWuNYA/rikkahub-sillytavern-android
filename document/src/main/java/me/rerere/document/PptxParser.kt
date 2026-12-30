@@ -4,6 +4,7 @@ import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.File
 import java.io.InputStream
+import java.net.URI
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
@@ -14,17 +15,16 @@ private data class SlideContent(
 )
 
 object PptxParser {
+    private const val PRESENTATION = "ppt/presentation.xml"
+    private const val REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    private const val STRICT_REL_NS = "http://purl.oclc.org/ooxml/officeDocument/relationships"
+
     fun parse(file: File): String {
         return try {
             ZipFile(file).use { zipFile ->
                 val slides = mutableListOf<SlideContent>()
 
-                // Find all slide XML files and sort them by number
-                val slideEntries = zipFile.entries().toList()
-                    .filter { it.name.matches(Regex("ppt/slides/slide\\d+\\.xml")) }
-                    .sortedBy { entry ->
-                        entry.name.substringAfter("slide").substringBefore(".xml").toIntOrNull() ?: 0
-                    }
+                val slideEntries = orderedSlides(zipFile)
 
                 if (slideEntries.isEmpty()) {
                     return "No slides found in PPTX file"
@@ -37,15 +37,7 @@ object PptxParser {
                         parseSlideXml(stream)
                     }
 
-                    // Try to get notes for this slide
-                    val notesEntry = zipFile.getEntry("ppt/notesSlides/notesSlide${slideNumber}.xml")
-                    val notes = if (notesEntry != null) {
-                        zipFile.getInputStream(notesEntry).use { stream ->
-                            parseNotesXml(stream)
-                        }
-                    } else ""
-
-                    slides.add(SlideContent(slideNumber, slideContent, notes))
+                    slides.add(SlideContent(slideNumber, slideContent, readNotes(zipFile, entry)))
                 }
 
                 // Format output
@@ -54,6 +46,72 @@ object PptxParser {
         } catch (e: Exception) {
             "Error parsing PPTX file: ${e.message}"
         }
+    }
+
+    private fun orderedSlides(zip: ZipFile): List<ZipEntry> {
+        val presentation = zip.getEntry(PRESENTATION)
+        val targets = relationships(zip, PRESENTATION, "slide")
+        if (presentation == null || targets == null) {
+            // Recover numbered parts only when the presentation metadata is unavailable.
+            val slidePath = Regex("ppt/slides/slide(\\d+)\\.xml")
+            return zip.entries().asSequence().mapNotNull { entry ->
+                val number = slidePath.matchEntire(entry.name)?.groupValues?.get(1)?.toLongOrNull()
+                number?.let { it to entry }
+            }.sortedBy { it.first }.map { it.second }.toList()
+        }
+
+        val slides = mutableListOf<ZipEntry>()
+        zip.getInputStream(presentation).use { input ->
+            val parser = xmlParser(input)
+            var inSlideList = false
+            while (parser.next() != XmlPullParser.END_DOCUMENT) {
+                if (parser.depth == 2 && parser.name == "sldIdLst") {
+                    inSlideList = parser.eventType == XmlPullParser.START_TAG
+                } else if (inSlideList && parser.depth == 3 && parser.eventType == XmlPullParser.START_TAG &&
+                    parser.name == "sldId"
+                ) {
+                    // The unqualified id is a numeric slide ID, distinct from r:id.
+                    val id = parser.getAttributeValue(REL_NS, "id")
+                        ?: parser.getAttributeValue(STRICT_REL_NS, "id")
+                    targets[id]?.let { slides.add(it) }
+                }
+            }
+        }
+        return slides
+    }
+
+    private fun relationships(zip: ZipFile, source: String, type: String): Map<String, ZipEntry>? {
+        val directory = source.substringBeforeLast('/', "")
+        val fileName = source.substringAfterLast('/')
+        val path = "$directory/_rels/$fileName.rels".removePrefix("/")
+        val entry = zip.getEntry(path) ?: return null
+        val base = URI.create("/$source")
+        val targets = mutableMapOf<String, ZipEntry>()
+        zip.getInputStream(entry).use { input ->
+            val parser = xmlParser(input)
+            while (parser.next() != XmlPullParser.END_DOCUMENT) {
+                if (parser.eventType != XmlPullParser.START_TAG || parser.name != "Relationship") continue
+                val relation = parser.getAttributeValue(null, "Type")
+                if (relation != "$REL_NS/$type" && relation != "$STRICT_REL_NS/$type") continue
+                if (parser.getAttributeValue(null, "TargetMode") == "External") continue
+                val id = parser.getAttributeValue(null, "Id") ?: continue
+                val target = parser.getAttributeValue(null, "Target") ?: continue
+                val uri = try {
+                    base.resolve(target).normalize()
+                } catch (_: IllegalArgumentException) {
+                    continue
+                }
+                if (uri.isAbsolute || uri.rawAuthority != null || uri.rawPath.startsWith("/../")) continue
+                zip.getEntry(uri.rawPath.removePrefix("/"))?.let { targets[id] = it }
+            }
+        }
+        return targets
+    }
+
+    private fun xmlParser(input: InputStream): XmlPullParser {
+        val factory = XmlPullParserFactory.newInstance()
+        factory.isNamespaceAware = true
+        return factory.newPullParser().apply { setInput(input, "UTF-8") }
     }
 
     private fun formatOutput(slides: List<SlideContent>): String {
@@ -76,10 +134,7 @@ object PptxParser {
 
     private fun parseSlideXml(inputStream: InputStream): String {
         return try {
-            val factory = XmlPullParserFactory.newInstance()
-            factory.isNamespaceAware = true
-            val parser = factory.newPullParser()
-            parser.setInput(inputStream, "UTF-8")
+            val parser = xmlParser(inputStream)
 
             val result = StringBuilder()
 
@@ -368,35 +423,23 @@ object PptxParser {
         return result.toString().trim()
     }
 
-    private fun parseNotesXml(inputStream: InputStream): String {
+    private fun readNotes(zip: ZipFile, slide: ZipEntry): String {
         return try {
-            val factory = XmlPullParserFactory.newInstance()
-            factory.isNamespaceAware = true
-            val parser = factory.newPullParser()
-            parser.setInput(inputStream, "UTF-8")
-
-            val result = StringBuilder()
-            var inNotesShape = false
-
-            while (parser.eventType != XmlPullParser.END_DOCUMENT) {
-                when (parser.eventType) {
-                    XmlPullParser.START_TAG -> {
-                        when (parser.name) {
-                            "sp" -> {
-                                // Check if this is a notes text shape (not the slide preview)
-                                inNotesShape = isNotesTextShape(parser)
-                                if (inNotesShape) {
-                                    extractShapeText(parser, result)
-                                }
-                            }
-                        }
+            val notes = relationships(zip, slide.name, "notesSlide")?.values?.firstOrNull() ?: return ""
+            zip.getInputStream(notes).use { input ->
+                val parser = xmlParser(input)
+                val result = StringBuilder()
+                while (parser.next() != XmlPullParser.END_DOCUMENT) {
+                    if (parser.eventType != XmlPullParser.START_TAG || parser.name != "sp") continue
+                    val shapeDepth = parser.depth
+                    if (isNotesTextShape(parser)) {
+                        extractShapeText(parser, result, shapeDepth)
                     }
                 }
-                parser.next()
+                result.toString().trim()
             }
-
-            result.toString().trim()
-        } catch (e: Exception) {
+        } catch (_: Exception) {
+            // Broken optional notes or relationships must not discard the slide text.
             ""
         }
     }
@@ -404,7 +447,6 @@ object PptxParser {
     private fun isNotesTextShape(parser: XmlPullParser): Boolean {
         // Notes text typically has ph type="body"
         val currentDepth = parser.depth
-        val originalPosition = parser
 
         while (parser.next() != XmlPullParser.END_DOCUMENT) {
             when (parser.eventType) {
@@ -425,9 +467,7 @@ object PptxParser {
         return false
     }
 
-    private fun extractShapeText(parser: XmlPullParser, result: StringBuilder) {
-        val shapeStartDepth = parser.depth
-
+    private fun extractShapeText(parser: XmlPullParser, result: StringBuilder, shapeStartDepth: Int) {
         while (parser.next() != XmlPullParser.END_DOCUMENT) {
             when (parser.eventType) {
                 XmlPullParser.START_TAG -> {

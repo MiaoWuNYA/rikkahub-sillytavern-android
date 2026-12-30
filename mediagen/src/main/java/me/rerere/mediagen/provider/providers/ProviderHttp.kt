@@ -1,6 +1,7 @@
 package me.rerere.mediagen.provider.providers
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -15,6 +16,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import kotlin.coroutines.ContinuationInterceptor
 
 internal val mediaGenerationJson = Json {
     ignoreUnknownKeys = true
@@ -27,23 +29,27 @@ internal fun bearerRequest(url: String, apiKey: String): Request.Builder =
     Request.Builder().url(url).addHeader("Authorization", "Bearer $apiKey")
 
 // 响应体在 IO 线程读取，调用方可以直接从主线程协程发起请求
-internal suspend fun OkHttpClient.executeJson(request: Request, provider: String): JsonObject =
-    withContext(Dispatchers.IO) {
-        newCall(request).await().use { response ->
-            val text = response.body.string()
-            val body = runCatching { mediaGenerationJson.parseToJsonElement(text).jsonObject }
-                .getOrElse { JsonObject(emptyMap()) }
-            if (!response.isSuccessful) {
-                val error = body.obj("error")
-                throw MediaGenerationApiException(
-                    provider = provider,
-                    statusCode = response.code,
-                    code = error?.string("code") ?: body.string("code") ?: error?.string("type"),
-                    message = error?.string("message") ?: body.string("message") ?: text,
-                )
-            }
-            body
+internal suspend fun OkHttpClient.executeJson(request: Request, provider: String): JsonObject {
+    // 管理器已在 IO 上提交时，不再创建可能因取消而丢弃已读响应的子协程。
+    if (currentCoroutineContext()[ContinuationInterceptor] == Dispatchers.IO) return readJson(request, provider)
+    return withContext(Dispatchers.IO) { readJson(request, provider) }
+}
+
+private suspend fun OkHttpClient.readJson(request: Request, provider: String): JsonObject =
+    newCall(request).await().use { response ->
+        val text = response.body.string()
+        val body = runCatching { mediaGenerationJson.parseToJsonElement(text).jsonObject }
+            .getOrElse { JsonObject(emptyMap()) }
+        if (!response.isSuccessful) {
+            val error = body.obj("error")
+            throw MediaGenerationApiException(
+                provider = provider,
+                statusCode = response.code,
+                code = error?.string("code") ?: body.string("code") ?: error?.string("type"),
+                message = error?.string("message") ?: body.string("message") ?: text,
+            )
         }
+        body
     }
 
 internal fun Request.Builder.postJson(body: JsonObject): Request.Builder =

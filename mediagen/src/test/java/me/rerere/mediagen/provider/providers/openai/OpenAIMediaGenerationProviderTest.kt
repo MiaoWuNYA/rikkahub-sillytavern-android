@@ -129,6 +129,7 @@ class OpenAIMediaGenerationProviderTest {
         assertEquals(JsonPrimitive("cat"), sent["prompt"])
 
         val task = tasks.single()
+        assertFalse(task.hasRemoteId)
         assertEquals(MediaGenerationStatus.SUCCEEDED, task.status)
         assertEquals("gpt-image-2", task.model)
         assertEquals(1785125529L, task.createdAtEpochSeconds)
