@@ -14,6 +14,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.resolveEffectivePersona
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.GenerationType
@@ -198,7 +199,9 @@ object DefaultPlaceholderProvider : PlaceholderProvider {
         }
 
         placeholder("user", { Text(stringResource(R.string.placeholder_user)) }) {
-            it.userNickname()
+            val s = it.liveSettings()
+            s.resolveEffectivePersona(it.assistant.id)?.name?.takeIf { name -> name.isNotBlank() }
+                ?: it.userNickname()
         }
 
         // 角色卡字段（用于世界书注入内容）
@@ -253,7 +256,7 @@ object DefaultPlaceholderProvider : PlaceholderProvider {
         // ── 对齐酒馆官方实用宏（第二批）──
         placeholder("persona", { Text(stringResource(R.string.placeholder_persona)) }) {
             val s = it.liveSettings()
-            s.personas.firstOrNull { p -> p.id == s.activePersonaId && p.enabled }?.description ?: ""
+            s.resolveEffectivePersona(it.assistant.id)?.description.orEmpty()
         }
 
         placeholder("date", { Text(stringResource(R.string.placeholder_date)) }) {

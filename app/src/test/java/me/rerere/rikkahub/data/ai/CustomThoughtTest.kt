@@ -110,12 +110,27 @@ class CustomThoughtTest {
         assertEquals(1, blocks.filterIsInstance<MessagePartBlock.CustomThoughtBlock>().size)
     }
 
-    @Test fun streamingChangesOnlyDisplayAfterClosingTag() {
+    @Test fun streamingShowsPendingContentWithoutPartialDelimiters() {
         val prefixes = listOf("<rain", "<rainchain>thought", "<rainchain>thought</rainchain", "<rainchain>thought</rainchain>")
         prefixes.forEachIndexed { index, text ->
-            val blocks = listOf(UIMessagePart.Text(text)).groupMessageParts(customThought = config)
-            assertEquals(if (index == 3) 1 else 0, blocks.filterIsInstance<MessagePartBlock.CustomThoughtBlock>().size)
+            val blocks = listOf(UIMessagePart.Text(text)).groupMessageParts(customThought = config, isStreaming = true)
+            val thoughts = blocks.filterIsInstance<MessagePartBlock.CustomThoughtBlock>()
+            if (index == 0) assertTrue(thoughts.isEmpty()) else {
+                assertEquals("thought", thoughts.single().text)
+                assertEquals(index != 3, thoughts.single().streaming)
+            }
         }
+    }
+
+    @Test fun sharedOpeningTagDoesNotHideClosedThoughtOrFollowingBodyDuringStreaming() {
+        val alternate = rule("analysis").copy(endTag = "[/analysis]")
+        val settings = config.copy(rules = listOf(alternate, rule("analysis")))
+        val text = "<analysis>one</analysis>body<analysis>two</ana"
+        val matches = findCustomThoughts(text, settings, isStreaming = true)
+        assertEquals(listOf("one", "two"), matches.map { it.content })
+        assertEquals(listOf(true, false), matches.map { it.closed })
+        assertEquals("body", text.substring(matches.first().endExclusive, matches.last().start))
+        assertEquals(listOf(matches.first()), findCustomThoughts(text, settings))
     }
 
     @Test fun changedRulesAndDisabledParsingRedisplayOriginal() {
@@ -125,11 +140,22 @@ class CustomThoughtTest {
         assertEquals(listOf(MessagePartBlock.ContentBlock(parts.single(), 0)), parts.groupMessageParts(customThought = config.copy(rules = listOf(rule("other")))))
     }
 
-    @Test fun onlyFirstPairAcrossTextPartsIsDisplayedAndFiltered() {
+    @Test fun everyPairAcrossTextPartsIsDisplayedAndFiltered() {
         val message = UIMessage.assistant(raw).copy(parts = listOf(UIMessagePart.Text(raw), UIMessagePart.Text(raw)))
-        assertEquals(1, message.parts.groupMessageParts(customThought = config).filterIsInstance<MessagePartBlock.CustomThoughtBlock>().size)
+        assertEquals(2, message.parts.groupMessageParts(customThought = config).filterIsInstance<MessagePartBlock.CustomThoughtBlock>().size)
         val sent = listOf(message).withoutCustomThoughtForRequest(config.copy(excludeFromRequests = true)).single()
-        assertEquals(listOf("beforeafter", raw), sent.parts.filterIsInstance<UIMessagePart.Text>().map { it.text })
+        assertEquals(listOf("beforeafter", "beforeafter"), sent.parts.filterIsInstance<UIMessagePart.Text>().map { it.text })
+    }
+
+    @Test fun multipleRulesSkipExamplesAndKeepUnfinishedTextOutsideStreaming() {
+        val code = "`<analysis>example</analysis>`\n```xml\n$raw\n```\n"
+        val message = UIMessage.assistant("${code}a<analysis>one</analysis>b${raw}c<analysis>pending")
+        val blocks = message.parts.groupMessageParts(customThought = config, isStreaming = true)
+        val thoughts = blocks.filterIsInstance<MessagePartBlock.CustomThoughtBlock>()
+        assertEquals(listOf("one", "private thought", "pending"), thoughts.map { it.text })
+        assertEquals(3, thoughts.map { it.index }.distinct().size)
+        val sent = listOf(message).withoutCustomThoughtForRequest(config.copy(excludeFromRequests = true)).single()
+        assertEquals("${code}abbeforeafterc<analysis>pending", (sent.parts.single() as UIMessagePart.Text).text)
     }
 
     @Test fun allSwitchCombinationsPreserveStoredTextAndNativeReasoning() {
@@ -147,12 +173,12 @@ class CustomThoughtTest {
         } } }
     }
 
-    @Test fun requestDoesNotFilterUsersSystemToolsOrOtherPairs() {
+    @Test fun requestFiltersAllAssistantPairsButSkipsUsersSystemAndTools() {
         val messages = listOf(UIMessage.user(raw), UIMessage.system(raw), UIMessage(role = MessageRole.TOOL, parts = listOf(UIMessagePart.Text(raw))),
             UIMessage.assistant(raw + "<analysis>keep</analysis>"))
         val sent = messages.withoutCustomThoughtForRequest(config.copy(excludeFromRequests = true))
         assertEquals(messages.take(3), sent.take(3))
-        assertEquals("beforeafter<analysis>keep</analysis>", sent.last().parts.filterIsInstance<UIMessagePart.Text>().single().text)
+        assertEquals("beforeafter", sent.last().parts.filterIsInstance<UIMessagePart.Text>().single().text)
     }
 
     @Test fun rawArchiveSerializationRemainsUnchangedAfterDisplayAndRequest() {
@@ -161,6 +187,20 @@ class CustomThoughtTest {
         message.parts.groupMessageParts(customThought = config)
         listOf(message).withoutCustomThoughtForRequest(config.copy(excludeFromRequests = true))
         assertEquals(before, Json.encodeToString(message))
+    }
+
+    @Test fun disabledOrIncompleteRulesLeaveBodyAngleBracketsUntouched() {
+        val text = "a < b > c <div>正文</div>"
+        val brackets = CustomThoughtRule(startTag = "<", endTag = ">")
+        val settings = config.copy(rules = listOf(brackets))
+        assertEquals(text, visibleThoughtTags(text, settings.copy(enabled = false)))
+        for (invalid in listOf(
+            brackets.copy(enabled = false),
+            brackets.copy(startTag = " "),
+            brackets.copy(endTag = ""),
+        )) {
+            assertEquals(text, visibleThoughtTags(text, settings.copy(rules = listOf(invalid))))
+        }
     }
 
     @Test fun markdownEscapesOnlyThoughtTagsAndPreservesCardsAndCode() {

@@ -5,7 +5,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.rikkahub.data.ai.findCustomThought
+import me.rerere.rikkahub.data.ai.findCustomThoughts
 import me.rerere.rikkahub.data.model.CustomThoughtSettings
 import me.rerere.rikkahub.utils.JsonInstant
 
@@ -35,7 +35,7 @@ sealed interface MessagePartBlock {
     data class ThinkingBlock(val steps: List<ThinkingStep>) : MessagePartBlock
     data class ContentBlock(val part: UIMessagePart, val index: Int) : MessagePartBlock
     // 显示专用，不是 UIMessagePart，更不能持久化为原生 Reasoning。
-    data class CustomThoughtBlock(val text: String, val index: Int) : MessagePartBlock
+    data class CustomThoughtBlock(val text: String, val index: Int, val streaming: Boolean = false) : MessagePartBlock
 
     /** 成功执行的 chart_display 工具调用, 在正文中以图表卡片展示 */
     data class ChartBlock(val tool: UIMessagePart.Tool, val index: Int) : MessagePartBlock
@@ -50,10 +50,12 @@ sealed interface MessagePartBlock {
 fun List<UIMessagePart>.groupMessageParts(
     hideNativeReasoning: Boolean = false,
     customThought: CustomThoughtSettings = CustomThoughtSettings(),
+    isStreaming: Boolean = false,
 ): List<MessagePartBlock> {
     val result = mutableListOf<MessagePartBlock>()
     var currentThinkingSteps = mutableListOf<ThinkingStep>()
-    var extractedCustomThought = false
+    var fragmentIndex = -1
+    var thoughtIndex = 0
 
     fun flushThinkingSteps() {
         if (currentThinkingSteps.isNotEmpty()) {
@@ -83,19 +85,25 @@ fun List<UIMessagePart>.groupMessageParts(
 
             else -> {
                 flushThinkingSteps()
-                val match = if (part is UIMessagePart.Text && !extractedCustomThought) {
-                    findCustomThought(part.text, customThought)
-                } else null
-                if (match != null && part is UIMessagePart.Text) {
-                    extractedCustomThought = true
-                    if (match.start > 0) result.add(MessagePartBlock.ContentBlock(
-                        part.copy(text = part.text.substring(0, match.start)), -index * 2 - 1,
+                val matches = if (part is UIMessagePart.Text) {
+                    findCustomThoughts(part.text, customThought, isStreaming && index == lastIndex)
+                } else emptyList()
+                if (matches.isEmpty() || part !is UIMessagePart.Text) {
+                    result.add(MessagePartBlock.ContentBlock(part, index))
+                    return@fastForEachIndexed
+                }
+                var cursor = 0
+                fun addText(end: Int) {
+                    if (cursor < end) result.add(MessagePartBlock.ContentBlock(
+                        part.copy(text = part.text.substring(cursor, end)), fragmentIndex--,
                     ))
-                    result.add(MessagePartBlock.CustomThoughtBlock(match.content, index))
-                    if (match.endExclusive < part.text.length) result.add(MessagePartBlock.ContentBlock(
-                        part.copy(text = part.text.substring(match.endExclusive)), -index * 2 - 2,
-                    ))
-                } else result.add(MessagePartBlock.ContentBlock(part, index))
+                }
+                for (match in matches) {
+                    addText(match.start)
+                    result.add(MessagePartBlock.CustomThoughtBlock(match.content, thoughtIndex++, !match.closed))
+                    cursor = match.endExclusive
+                }
+                addText(part.text.length)
             }
         }
     }
