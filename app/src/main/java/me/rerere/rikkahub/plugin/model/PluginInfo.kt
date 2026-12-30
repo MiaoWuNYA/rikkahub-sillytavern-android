@@ -2,6 +2,7 @@ package me.rerere.rikkahub.plugin.model
 
 import kotlinx.serialization.json.JsonElement
 import java.io.File
+import kotlin.uuid.Uuid
 
 /**
  * 插件运行时信息
@@ -41,7 +42,14 @@ data class PluginInfo(
      * 被用户单独停用的前端脚本 id 集合（script.id 或 script.entry）
      */
     val disabledFrontendScripts: Set<String> = emptySet(),
+
+    /** 运行时文件版本；同一 manifest 下的脚本、样式和小程序资源也可能发生变化。 */
+    val fileRevision: Long = 0,
+
+    val scope: PluginScope = PluginScope.All,
 ) {
+    fun isActiveFor(assistantId: Uuid?): Boolean = isEnabled && loadError == null && scope.allows(assistantId)
+
     /**
      * 获取配置值，如果不存在则返回默认值
      */

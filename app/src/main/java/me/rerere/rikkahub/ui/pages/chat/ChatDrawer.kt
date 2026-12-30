@@ -92,6 +92,7 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.Folder
+import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.ui.components.ai.AssistantPicker
 import me.rerere.rikkahub.ui.components.ui.BackupReminderCard
@@ -304,7 +305,11 @@ fun ChatDrawerContent(
             }
 
             // 条目是 fillMaxWidth，放进下面的 Row 会把 weight(1f) 的文件夹栏挤成 0 宽
-            DrawerActions(navController = navController, settings = settings)
+            DrawerActions(
+                navController = navController,
+                settings = settings,
+                assistantId = settings.getAssistantOf(current).id,
+            )
 
             Row(
                 modifier = Modifier
@@ -1178,10 +1183,11 @@ private fun AssistantItem(
 private fun DrawerActions(
     navController: Navigator,
     settings: Settings,
+    assistantId: Uuid,
 ) {
     val pluginManager: me.rerere.rikkahub.plugin.manager.PluginManager = koinInject()
     val plugins by pluginManager.plugins.collectAsStateWithLifecycle()
-    val miniApps = plugins.filter { it.isEnabled }.flatMap { info ->
+    val miniApps = plugins.filter { it.isActiveFor(assistantId) }.flatMap { info ->
         info.manifest.miniApps.map { miniApp -> info.manifest.id to miniApp }
     }
     Column {
@@ -1232,7 +1238,7 @@ private fun DrawerActions(
             DrawerEntry(
                 icon = HugeIcons.Rocket01,
                 text = if (miniApp.icon.isBlank()) miniApp.name else "${miniApp.icon} ${miniApp.name}",
-                onClick = { navController.navigate(Screen.PluginMiniApp(pluginId, miniApp.id)) },
+                onClick = { navController.navigate(Screen.PluginMiniApp(pluginId, miniApp.id, assistantId)) },
             )
         }
         // 清爽简洁模式：隐藏情侣空间/生活空间等娱乐功能入口

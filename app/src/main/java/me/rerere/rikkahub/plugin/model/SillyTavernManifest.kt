@@ -18,11 +18,12 @@ data class SillyTavernManifest(
 ) {
     fun toPluginManifest(fallbackId: String): PluginManifest {
         val name = displayName.ifBlank { fallbackId }
-        val scripts = if (js.isNotBlank()) {
+        val scripts = if (isLocalFrontendEntry(js)) {
             listOf(PluginFrontendScript(name = name, entry = js))
         } else {
             emptyList()
         }
+        val styles = listOfNotNull(css.takeIf(::isLocalFrontendEntry)?.let { PluginFrontendStyle(it, name = name) })
         return PluginManifest(
             id = toPluginId(name, fallbackId),
             name = name,
@@ -31,7 +32,7 @@ data class SillyTavernManifest(
             author = author.ifBlank { "unknown" },
             icon = "🧩",
             entry = "",
-            frontend = if (scripts.isEmpty()) null else PluginFrontend(scripts),
+            frontend = PluginFrontend(scripts, styles).takeIf { scripts.isNotEmpty() || styles.isNotEmpty() },
         )
     }
 

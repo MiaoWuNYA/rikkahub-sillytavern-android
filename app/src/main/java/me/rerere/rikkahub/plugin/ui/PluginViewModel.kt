@@ -15,6 +15,7 @@ import me.rerere.rikkahub.plugin.manager.PluginManager
 import me.rerere.rikkahub.plugin.model.PluginFolder
 import me.rerere.rikkahub.plugin.model.PluginInfo
 import me.rerere.rikkahub.plugin.model.PluginManifest
+import me.rerere.rikkahub.plugin.model.PluginScope
 import java.io.File
 
 /**
@@ -152,6 +153,8 @@ class PluginViewModel(
             pluginManager.togglePlugin(pluginId, enabled)
         }
     }
+
+    suspend fun setPluginScope(pluginId: String, scope: PluginScope) = pluginManager.setPluginScope(pluginId, scope)
 
     /**
      * 更新插件配置

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugin_scope_title">適用的助理與角色卡</string>
+    <string name="plugin_scope_master">啟用外掛程式（總開關）</string>
+    <string name="plugin_scope_hint">關閉總開關會停用整個外掛程式。下方的選擇適用於工具、提示詞、規則運算式、指令碼、樣式、訊息按鈕和迷你應用程式。供應商、設定修補檔和外掛程式資料仍由整個應用程式共用。</string>
+    <string name="plugin_scope_all">所有助理與角色卡</string>
+    <string name="plugin_scope_only">僅對選取的項目啟用</string>
+    <string name="plugin_scope_except">僅對選取的項目停用</string>
+    <string name="plugin_scope_only_count">僅對選取的 %1$d 個項目啟用</string>
+    <string name="plugin_scope_except_count">僅對選取的 %1$d 個項目停用</string>
+    <string name="plugin_scope_search">搜尋助理或角色卡名稱</string>
+    <string name="plugin_scope_assistant">助理 · %1$s</string>
+    <string name="plugin_scope_card">角色卡 · %1$s</string>
+    <string name="plugin_scope_clear">清除選取項目</string>
+    <string name="plugin_scope_empty">找不到符合條件的助理或角色卡</string>
+    <string name="plugin_scope_error">無法儲存選取結果，請再試一次。</string>
+    <string name="plugin_scope_unavailable">目前的助理或角色卡無法使用此迷你應用程式，請檢查外掛程式設定。</string>
+    <string name="plugin_empty_title">尚未安裝外掛程式</string>
+    <string name="plugin_empty_hint">請選擇包含 %1$s 和進入點指令碼的 ZIP 壓縮檔。無法單獨匯入 JSON 檔案。</string>
+    <string name="plugin_empty_import">匯入 ZIP 外掛程式</string>
+    <string name="plugin_empty_directory">安裝目錄：共用儲存空間/%1$s/&lt;外掛程式 ID&gt;/</string>
+</resources>

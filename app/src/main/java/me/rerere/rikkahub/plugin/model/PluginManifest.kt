@@ -171,7 +171,19 @@ data class PluginMessageAction(
 @Serializable
 data class PluginFrontend(
     val scripts: List<PluginFrontendScript> = emptyList(),
+    val styles: List<PluginFrontendStyle> = emptyList(),
 )
+
+@Serializable
+data class PluginFrontendStyle(
+    val entry: String,
+    val id: String = "",
+    val name: String = "",
+)
+
+internal fun isLocalFrontendEntry(path: String): Boolean =
+    path.isNotBlank() && path == path.trim() && !path.startsWith('/') &&
+        path.none { it == ':' || it == '\\' || it.isISOControl() } && ".." !in path.split('/')
 
 /** 前端脚本：entry 相对插件目录，按声明顺序注入。 */
 @Serializable

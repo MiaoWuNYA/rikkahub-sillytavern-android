@@ -15,6 +15,7 @@ import me.rerere.rikkahub.plugin.loader.PluginToolNaming
 import me.rerere.rikkahub.plugin.manager.PluginManager
 import me.rerere.rikkahub.plugin.model.PluginToolDefinition
 import java.io.File
+import kotlin.uuid.Uuid
 
 /**
  * 插件工具提供者
@@ -37,12 +38,12 @@ class PluginToolProvider(
      * 获取所有插件提供的工具
      * 会等待插件初始化完成，确保竞态条件下不会返回空列表
      */
-    suspend fun getTools(): List<Tool> {
+    suspend fun getTools(assistantId: Uuid): List<Tool> {
         // 等待插件初始化完成，避免竞态条件导致工具列表为空
         pluginManager.awaitInitialization()
-        return pluginLoader.getAllLoadedPlugins().flatMap { plugin ->
+        return pluginLoader.getEnabledPlugins(assistantId).flatMap { plugin ->
             plugin.info.manifest.tools.map { toolDef ->
-                createTool(plugin, toolDef)
+                createTool(plugin, toolDef, assistantId)
             }
         }
     }
@@ -52,9 +53,9 @@ class PluginToolProvider(
      * 返回格式为 "【插件: {name}】\n{prompt}" 的列表。
      * 支持内联字符串和 file: 前缀的文件引用。
      */
-    suspend fun getPluginSystemPrompts(): List<String> {
+    suspend fun getPluginSystemPrompts(assistantId: Uuid): List<String> {
         pluginManager.awaitInitialization()
-        val allPlugins = pluginLoader.getAllLoadedPlugins()
+        val allPlugins = pluginLoader.getEnabledPlugins(assistantId)
         android.util.Log.i("PluginToolProvider", "getPluginSystemPrompts: ${allPlugins.size} loaded plugins")
         return allPlugins.mapNotNull { plugin ->
             val parts = mutableListOf<String>()
@@ -198,18 +199,19 @@ class PluginToolProvider(
     /**
      * 获取指定插件的工具
      */
-    suspend fun getPluginTools(pluginId: String): List<Tool> {
+    suspend fun getPluginTools(pluginId: String, assistantId: Uuid): List<Tool> {
         pluginManager.awaitInitialization()
         val plugin = pluginLoader.getLoadedPlugin(pluginId) ?: return emptyList()
+        if (!plugin.info.isActiveFor(assistantId)) return emptyList()
         return plugin.info.manifest.tools.map { toolDef ->
-            createTool(plugin, toolDef)
+            createTool(plugin, toolDef, assistantId)
         }
     }
 
     /**
      * 创建 Tool 对象
      */
-    private fun createTool(plugin: LoadedPlugin, toolDef: PluginToolDefinition): Tool {
+    private fun createTool(plugin: LoadedPlugin, toolDef: PluginToolDefinition, assistantId: Uuid): Tool {
         return Tool(
             name = PluginToolNaming.buildToolName(plugin.id, toolDef.name),
             description = buildDescription(plugin, toolDef),
@@ -221,7 +223,7 @@ class PluginToolProvider(
                 )
             },
             execute = { params ->
-                executeTool(plugin, toolDef, params)
+                executeTool(plugin, toolDef, params, assistantId)
             }
         )
     }
@@ -268,12 +270,14 @@ class PluginToolProvider(
     private suspend fun executeTool(
         plugin: LoadedPlugin,
         toolDef: PluginToolDefinition,
-        params: JsonElement
+        params: JsonElement,
+        assistantId: Uuid,
     ): List<UIMessagePart> {
         val result = pluginLoader.callTool(
             pluginId = plugin.id,
             toolName = toolDef.name,
-            params = params
+            params = params,
+            assistantId = assistantId,
         )
 
         return result.fold(

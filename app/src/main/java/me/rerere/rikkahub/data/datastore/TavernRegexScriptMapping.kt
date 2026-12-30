@@ -1,12 +1,14 @@
 package me.rerere.rikkahub.data.datastore
 
+import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.AssistantRegex
 import me.rerere.rikkahub.data.st.regex.RegexPlacement
 import me.rerere.rikkahub.data.st.regex.RegexScript
 
 /** Settings.globalRegexes 映射成酒馆正则；scope/promptOnly/visualOnly 语义同 AssistantRegex 自身过滤。 */
-fun Settings.globalRegexScripts(): List<RegexScript> = globalRegexes.map { it.toRegexScript() }
+fun Settings.globalRegexScripts(assistant: Assistant? = null): List<RegexScript> =
+    globalRegexesOf(assistant).map { it.toRegexScript() }
 
 private fun AssistantRegex.toRegexScript(): RegexScript = RegexScript(
     id = id.toString(),

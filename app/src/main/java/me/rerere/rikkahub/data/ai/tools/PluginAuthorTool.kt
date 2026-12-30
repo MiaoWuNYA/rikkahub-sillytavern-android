@@ -16,6 +16,7 @@ import coil3.request.ImageRequest
 import coil3.svg.SvgDecoder
 import coil3.toBitmap
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -38,6 +39,7 @@ import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.plugin.manager.PluginManager
+import me.rerere.rikkahub.plugin.model.PluginInfo
 import me.rerere.rikkahub.utils.JsonInstant
 
 /**
@@ -120,7 +122,7 @@ fun buildPluginAuthorTool(context: Context, pluginManager: PluginManager): Tool 
         var previewIcon: File? = null
         val text = when (action) {
             "guide" -> PluginAuthorGuide.TEXT
-            "list" -> listPlugins(pluginManager)
+            "list", "reload" -> listPlugins(action, pluginManager::refreshPlugins, pluginManager::pendingRestarts)
             "read" -> runCatching {
                 val id = obj.requireStr("id")
                 val path = obj.str("path") ?: "manifest.json"
@@ -147,6 +149,7 @@ fun buildPluginAuthorTool(context: Context, pluginManager: PluginManager): Tool 
                 val file = pluginManager.writePluginFile(id, path, content).getOrThrow()
                 buildJsonObject {
                     put("ok", true)
+                    put("requiresRestart", id in pluginManager.pendingRestarts())
                     put("path", file.absolutePath)
                     put("bytes", file.length())
                 }.toString()
@@ -156,6 +159,7 @@ fun buildPluginAuthorTool(context: Context, pluginManager: PluginManager): Tool 
                 val ok = pluginManager.deletePlugin(id)
                 buildJsonObject {
                     put("ok", ok)
+                    put("requiresRestart", id in pluginManager.pendingRestarts())
                     put("id", id)
                 }.toString()
             }.fold({ it }, { errorText(it) })
@@ -174,6 +178,7 @@ fun buildPluginAuthorTool(context: Context, pluginManager: PluginManager): Tool 
                 val info = pluginManager.importPluginFromPath(source).getOrThrow()
                 buildJsonObject {
                     put("ok", true)
+                    put("requiresRestart", info.manifest.id in pluginManager.pendingRestarts())
                     put("id", info.manifest.id)
                     put("name", info.manifest.name)
                 }.toString()
@@ -186,11 +191,8 @@ fun buildPluginAuthorTool(context: Context, pluginManager: PluginManager): Tool 
                     put("ok", true)
                     put("id", id)
                     put("enabled", enabled)
+                    put("requiresRestart", id in pluginManager.pendingRestarts())
                 }.toString()
-            }.fold({ it }, { errorText(it) })
-            "reload" -> runCatching {
-                pluginManager.reloadAllPlugins()
-                listPlugins(pluginManager)
             }.fold({ it }, { errorText(it) })
             "shortcut" -> runCatching {
                 val pluginId = obj.requireStr("id")
@@ -233,11 +235,16 @@ fun buildPluginAuthorTool(context: Context, pluginManager: PluginManager): Tool 
     }
 )
 
-private suspend fun listPlugins(pluginManager: PluginManager): String {
-    pluginManager.refreshPlugins()
-    val plugins = pluginManager.plugins.value
-    return buildJsonObject {
+internal suspend fun listPlugins(
+    action: String,
+    refresh: suspend (Boolean) -> List<PluginInfo>?,
+    pendingRestarts: suspend () -> Set<String>,
+): String = try {
+    val plugins = checkNotNull(refresh(action == "reload")) { "无法扫描插件目录，请检查存储权限和目录是否可读" }
+    val pending = pendingRestarts()
+    buildJsonObject {
         put("ok", true)
+        put("requiresRestart", pending.isNotEmpty())
         put("count", plugins.size)
         put("plugins", buildJsonArray {
             plugins.forEach { info ->
@@ -246,12 +253,17 @@ private suspend fun listPlugins(pluginManager: PluginManager): String {
                     put("name", info.manifest.name)
                     put("version", info.manifest.version)
                     put("enabled", info.isEnabled)
+                    put("requiresRestart", info.manifest.id in pending)
                     put("tools", info.manifest.tools.size)
                     info.loadError?.let { put("error", it) }
                 })
             }
         })
     }.toString()
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    errorText(e)
 }
 
 private fun errorText(error: Throwable): String = buildJsonObject {
@@ -276,7 +288,7 @@ private suspend fun pinMiniAppShortcut(
     iconBg: String?,
     mode: String,
 ): Pair<String, File?> {
-    pluginManager.refreshPlugins()
+    pluginManager.refreshPlugins(forceAll = false)
     val info = pluginManager.plugins.value
         .find { it.manifest.id == pluginId && it.isEnabled } ?: error("插件不存在或未启用: $pluginId")
     val miniApp = info.manifest.miniApps.find { it.id == miniAppId } ?: error("插件「$pluginId」没有小程序「$miniAppId」")
@@ -426,7 +438,8 @@ manifest.json（必须，UTF-8 JSON）：
 ```
 
 index.js 规则：
-- 用 `export function 名称(args) { ... }`，名称必须与 tools[].name 一致；`args` 是已解析的参数对象。
+- 入口是普通 QuickJS 脚本，宿主已提供 exports 对象。用 `exports.add_meal = function(args) { return {food: args.food, kcal: args.kcal}; };`，函数名必须与 tools[].name 一致；`args` 是已解析的参数对象。
+- 详情卡片同样用 `exports.renderCard = function() { return {title: "饮食记录", items: []}; };`。不支持 ES 模块的 import/export 语法或 module.exports。
 - 返回值会被 JSON 序列化后交给模型，尽量返回精简对象。
 - 可用：fetch(url, {method,headers,body})、http.get/postJson/postForm/cookies、dataStore.set/get/del/list(prefix)。dataStore 是插件私有持久存储，适合记账、进度这类跨会话数据。
 - 不可用：window、document、localStorage、require、setTimeout。
@@ -435,7 +448,7 @@ index.js 规则：
 
 能力边界：
 - settings：插件声明要写进应用设置的值（主题、displaySetting、huadengSettings、providers 等，路径同 settings_control 工具）。适合“美化主题包”。
-  注意：settings 补丁**在应用重启后的首次启动才应用**，导入或启用后当前会话不会立刻变化，这是刻意的（避免热改设置把界面弄坏）；删除插件后同样在下次启动回滚。
+  白名单内的有效外观补丁（如 themeId、dynamicColor）即时生效；其余路径的补丁在应用冷启动时应用或回滚。返回 requiresRestart:true 表示仍需完全退出并重新启动应用。list/reload 顶层标志也包括已删除插件的待回滚补丁。
 - injections：按世界书方式插入提示词，启用后每次请求生效；position 取 AFTER_SYSTEM_PROMPT / BEFORE_PROMPT / IN_CHAT。
 - regexes：作用于消息的正则替换，promptOnly=true 只改发给模型的内容。
 - messageActions：在对话末尾渲染按钮，action 支持 regenerate（重新生成本条）与 slash（发送斜杠命令，payload 为命令文本）。
@@ -443,7 +456,7 @@ index.js 规则：
   页面里用 `window.rikkaData.get(key)` / `set(key, value)` / `remove(key)` / `keys()` / `all()` 读写与 index.js 的 dataStore 同一份数据；
   页面不需要也不会加载聊天，可轮询 setInterval 显示实时数据（如今日摄入）。
 
-生成流程：create → write manifest.json → write index.js → reload → list 确认 tools 数量与加载错误。
+生成流程：create → write manifest.json → write index.js → enable → list 确认 tools 数量与加载错误。write 自动刷新；外部修改后用 reload 重新加载。
 - shortcut：给某个 miniApp 建桌面快捷图标（id=插件id, miniApp=小程序 id, label=图标名）。
   icon 支持三种：emoji；file:icons/a.png（插件目录内相对路径）；url:https://…/a.png。png/jpg/webp/svg 都行。iconBg=#RRGGBB 可加底色。
   **先 mode=preview 再 mode=pin**：preview 只把渲染好的图标作为图片返回给你看，不建快捷方式。

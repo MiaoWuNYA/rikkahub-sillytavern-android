@@ -1,6 +1,11 @@
 package me.rerere.rikkahub.plugin.loader
 
 import me.rerere.rikkahub.plugin.model.PluginInfo
+import kotlin.uuid.Uuid
+
+/** 工具和系统提示词共享同一筛选和排序，范围外的分段、文件和注入都不会被读取。 */
+internal fun Collection<LoadedPlugin>.enabledFor(assistantId: Uuid): List<LoadedPlugin> =
+    filter { it.info.isActiveFor(assistantId) }.sortedBy { it.id }
 
 /**
  * 已加载的插件

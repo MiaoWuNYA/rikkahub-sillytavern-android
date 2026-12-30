@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugin_scope_title">适用助手与角色卡</string>
+    <string name="plugin_scope_master">启用插件（总开关）</string>
+    <string name="plugin_scope_hint">关闭总开关会停用整个插件。选择范围适用于工具、提示词、正则、脚本、样式、消息按钮和小程序。供应商、设置补丁和插件数据仍由全应用共享。</string>
+    <string name="plugin_scope_all">全部助手与角色卡</string>
+    <string name="plugin_scope_only">仅对选中项启用</string>
+    <string name="plugin_scope_except">仅对选中项停用</string>
+    <string name="plugin_scope_only_count">仅对选中的 %1$d 项启用</string>
+    <string name="plugin_scope_except_count">仅对选中的 %1$d 项停用</string>
+    <string name="plugin_scope_search">搜索助手或角色卡名称</string>
+    <string name="plugin_scope_assistant">助手 · %1$s</string>
+    <string name="plugin_scope_card">角色卡 · %1$s</string>
+    <string name="plugin_scope_clear">清空选择</string>
+    <string name="plugin_scope_empty">没有匹配的助手或角色卡</string>
+    <string name="plugin_scope_error">保存失败，请重试</string>
+    <string name="plugin_scope_unavailable">当前助手或角色卡无法使用此小程序，请检查插件设置。</string>
+    <string name="plugin_empty_title">暂无插件</string>
+    <string name="plugin_empty_hint">请选择包含 %1$s 和入口脚本的 ZIP 插件包。不支持单独导入 JSON 文件。</string>
+    <string name="plugin_empty_import">导入 ZIP 插件</string>
+    <string name="plugin_empty_directory">安装目录：共享存储/%1$s/&lt;插件 ID&gt;/</string>
+</resources>

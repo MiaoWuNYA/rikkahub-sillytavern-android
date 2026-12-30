@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -26,6 +27,8 @@ import me.rerere.rikkahub.data.db.SQLiteConfiguration
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.files.MediaCreationFiles
+import me.rerere.rikkahub.plugin.model.PluginScope
+import me.rerere.rikkahub.plugin.repository.PluginScopes
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
@@ -57,7 +60,11 @@ class BackupManager(
             val settings = settingsStore.awaitLoaded()
             ZipOutputStream(FileOutputStream(archive)).use { zip ->
                 zip.putNextEntry(ZipEntry("settings.json"))
-                val settingsJson = json.encodeSettings(settings, settingsStore.launchCountFlow.first())
+                val settingsJson = json.encodeSettings(
+                    settings,
+                    settingsStore.launchCountFlow.first(),
+                    pluginScopes = if (upstreamCompatible) null else PluginScopes.snapshot(PluginScopes.read(context)),
+                )
                 val payload =
                     if (upstreamCompatible) UpstreamCompat.settingsJson(settingsJson, json) else settingsJson
                 zip.write(payload.toByteArray(Charsets.UTF_8))
@@ -160,10 +167,12 @@ class BackupManager(
 
                     val settingsFile = File(staging, "settings.json")
                     if (settingsFile.exists()) {
+                        val original = settingsFile.readText()
+                        val scopes = json.checkedSettingsObject(original).pluginScopes()
                         // 上游备份里的 TTS/ASR 提供商、消息部件可能本地没有对应类型，先丢掉读不懂
                         // 的条目，否则整份 settings.json 反序列化失败
                         val migrated = ForeignBackupCompat.sanitizeSettingsJson(
-                            SettingsJsonMigrator.migrate(settingsFile.readText()),
+                            SettingsJsonMigrator.migrate(original),
                             json,
                         )
                         val settings = remapAvatarFiles(
@@ -174,7 +183,7 @@ class BackupManager(
                         // Persist the migrated value once, including generated IDs, for restart/retry consistency.
                         PendingRestore.writeDurably(
                             settingsFile,
-                            json.encodeSettings(settings, json.launchCountOf(migrated))
+                            json.encodeSettings(settings, json.launchCountOf(migrated), pluginScopes = scopes),
                         )
                     }
                     currentCoroutineContext().ensureActive()
@@ -283,9 +292,26 @@ class BackupManager(
 
         // 启动次数不在 Settings 里，备份文件里仍放在 settings.json 的这个字段，和旧备份保持一致
         private const val LAUNCH_COUNT_KEY = "launchCount"
+        private const val PLUGIN_SCOPES = "huadengPluginScopes"
 
-        private fun Json.encodeSettings(settings: Settings, launchCount: Int): String {
-            val fields = encodeToJsonElement(settings).jsonObject + (LAUNCH_COUNT_KEY to JsonPrimitive(launchCount))
+        internal fun Json.checkedSettingsObject(settingsJson: String): JsonObject =
+            parseToJsonElement(settingsJson).jsonObject
+
+        internal fun JsonObject.pluginScopes(): Map<String, PluginScope>? = this[PLUGIN_SCOPES]?.let {
+            // Strict decoding rejects damaged restrictions before publishing the restore.
+            Json.decodeFromJsonElement<Map<String, PluginScope>>(it)
+        }
+
+        internal fun Json.encodeSettings(
+            settings: Settings,
+            launchCount: Int,
+            pluginScopes: Map<String, PluginScope>? = null,
+        ): String {
+            val fields = encodeToJsonElement(settings).jsonObject.toMutableMap()
+            fields[LAUNCH_COUNT_KEY] = JsonPrimitive(launchCount)
+            if (!pluginScopes.isNullOrEmpty()) {
+                fields[PLUGIN_SCOPES] = encodeToJsonElement(pluginScopes)
+            }
             return encodeToString(JsonObject(fields))
         }
 
@@ -306,6 +332,7 @@ class BackupManager(
                     context = context,
                     settings = json.decodeFromString<Settings>(settingsJson),
                     launchCount = json.launchCountOf(settingsJson),
+                    pluginScopes = json.checkedSettingsObject(settingsJson).pluginScopes().orEmpty(),
                 )
             }
         }

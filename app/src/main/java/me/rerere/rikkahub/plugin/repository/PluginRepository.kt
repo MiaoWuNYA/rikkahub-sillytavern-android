@@ -3,6 +3,7 @@ package me.rerere.rikkahub.plugin.repository
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -13,7 +14,44 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import me.rerere.rikkahub.data.datastore.settingsStore
 import me.rerere.rikkahub.plugin.model.PluginFolder
+import me.rerere.rikkahub.plugin.model.PluginScope
+
+// One delegate per file, shared by backup and the runtime repository.
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "plugin_settings")
+
+internal object PluginScopes {
+    private const val PREFIX = "plugin_scope_"
+    private val migrated = booleanPreferencesKey("migrated_plugin_scopes")
+    fun key(id: String) = stringPreferencesKey(PREFIX + id)
+
+    fun snapshot(prefs: Preferences): Map<String, PluginScope> = buildMap {
+        for ((key, value) in prefs.asMap()) {
+            if (!key.name.startsWith(PREFIX)) continue
+            val id = key.name.removePrefix(PREFIX)
+            put(id, PluginScope.decode(value as? String ?: ""))
+        }
+    }
+
+    fun restore(prefs: MutablePreferences, scopes: Map<String, PluginScope>) {
+        // A legacy backup or a device-only plugin must never lose an existing restriction.
+        scopes.forEach { (id, scope) -> prefs[key(id)] = Json.encodeToString(scope) }
+    }
+
+    fun migrate(prefs: MutablePreferences, legacy: Preferences) {
+        if (prefs[migrated] == true) return
+        restore(prefs, snapshot(legacy).filterKeys { !prefs.contains(key(it)) })
+        prefs[migrated] = true
+    }
+
+    suspend fun read(context: Context): Preferences {
+        val current = context.settingsStore.data.first()
+        if (current[migrated] == true) return current
+        val legacy = context.dataStore.data.first()
+        return context.settingsStore.edit { migrate(it, legacy) }
+    }
+}
 
 /**
  * 插件数据仓库
@@ -27,7 +65,13 @@ class PluginRepository(
         isLenient = true
     }
 
-    private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "plugin_settings")
+    suspend fun getPluginScope(pluginId: String): PluginScope =
+        PluginScope.decode(PluginScopes.read(context)[PluginScopes.key(pluginId)])
+
+    suspend fun setPluginScope(pluginId: String, scope: PluginScope) {
+        PluginScopes.read(context)
+        context.settingsStore.edit { it[PluginScopes.key(pluginId)] = json.encodeToString(scope) }
+    }
 
     /**
      * 获取插件配置
@@ -108,8 +152,11 @@ class PluginRepository(
      * 移除插件
      */
     suspend fun removePlugin(pluginId: String) {
+        PluginScopes.read(context)
+        context.settingsStore.edit { it.remove(PluginScopes.key(pluginId)) }
         context.dataStore.edit { prefs ->
             prefs.remove(booleanPreferencesKey("plugin_enabled_$pluginId"))
+            prefs.remove(PluginScopes.key(pluginId))
             prefs.remove(stringPreferencesKey("plugin_config_$pluginId"))
             prefs.remove(stringPreferencesKey("plugin_frontend_disabled_$pluginId"))
         }

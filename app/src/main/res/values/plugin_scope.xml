@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugin_scope_title">Assistants and character cards</string>
+    <string name="plugin_scope_master">Enable plugin</string>
+    <string name="plugin_scope_hint">The main switch controls the entire plugin. The selection below it applies to tools, prompts, regex rules, scripts, styles, message buttons and mini apps. Providers, settings patches and plugin data remain app-wide.</string>
+    <string name="plugin_scope_all">All assistants and character cards</string>
+    <string name="plugin_scope_only">Enable only for selected entries</string>
+    <string name="plugin_scope_except">Enable for all except selected entries</string>
+    <string name="plugin_scope_only_count">Enabled for selected entries only (%1$d)</string>
+    <string name="plugin_scope_except_count">Enabled for all except %1$d</string>
+    <string name="plugin_scope_search">Search by name</string>
+    <string name="plugin_scope_assistant">Assistant · %1$s</string>
+    <string name="plugin_scope_card">Character card · %1$s</string>
+    <string name="plugin_scope_clear">Clear selection</string>
+    <string name="plugin_scope_empty">No matching assistants or character cards</string>
+    <string name="plugin_scope_error">Could not save the selection. Try again.</string>
+    <string name="plugin_scope_unavailable">This mini app is unavailable for the current assistant or character card. Check the plugin settings.</string>
+    <string name="plugin_empty_title">No plugins installed</string>
+    <string name="plugin_empty_hint">Choose a ZIP file containing %1$s and the entry script. A JSON file alone cannot be imported.</string>
+    <string name="plugin_empty_import">Import plugin ZIP</string>
+    <string name="plugin_empty_directory">Install location: Shared storage/%1$s/&lt;plugin ID&gt;/</string>
+</resources>

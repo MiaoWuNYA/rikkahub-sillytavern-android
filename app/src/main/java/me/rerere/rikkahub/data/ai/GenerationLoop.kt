@@ -205,7 +205,7 @@ class GenerationLoop(
         // 否则酒馆模式一开、依赖插件注入的功能就会失效。
         val tavernMode = settings.huadengSettings.enableTavernMode
         val pluginSystemPromptText = run {
-            val pluginPrompts = pluginToolProvider.getPluginSystemPrompts()
+            val pluginPrompts = pluginToolProvider.getPluginSystemPrompts(assistant.id)
             if (pluginPrompts.isEmpty()) "" else pluginPrompts.joinToString("\n\n")
         }
         if (pluginSystemPromptText.isNotBlank()) {
@@ -431,7 +431,7 @@ class GenerationLoop(
                                 ).applyStreamingRegexTail(
                                     assistant = assistant,
                                     conversationId = conversationId,
-                                    globalRegexes = settings.globalRegexes,
+                                    globalRegexes = settings.globalRegexesFor(assistant.id),
                                 )
                             )
                         )
@@ -716,7 +716,7 @@ class GenerationLoop(
         val tavernMode = settings.huadengSettings.enableTavernMode
         // 收集插件系统提示词（suspend 调用，需在 coroutine 上下文中）
         val pluginSystemPromptText = run {
-            val pluginPrompts = pluginToolProvider.getPluginSystemPrompts()
+            val pluginPrompts = pluginToolProvider.getPluginSystemPrompts(assistant.id)
             if (pluginPrompts.isEmpty()) "" else pluginPrompts.joinToString("\n\n")
         }
         val internalMessages = buildList {

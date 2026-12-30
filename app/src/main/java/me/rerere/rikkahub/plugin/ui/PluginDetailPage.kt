@@ -115,8 +115,8 @@ fun PluginDetailPage(
     // 详情页数据卡片（如卡路里插件的「今日摄入」）：打开时拉一次
     val detailCard by viewModel.detailCard.collectAsStateWithLifecycle()
     val detailCardExport = plugin.manifest.detailCard
-    LaunchedEffect(pluginId, detailCardExport) {
-        if (detailCardExport.isNullOrBlank()) {
+    LaunchedEffect(pluginId, detailCardExport, plugin.isEnabled, plugin.loadError) {
+        if (detailCardExport.isNullOrBlank() || !plugin.isEnabled || plugin.loadError != null) {
             viewModel.clearDetailCard()
         } else {
             viewModel.loadDetailCard(pluginId, detailCardExport)
@@ -153,11 +153,18 @@ fun PluginDetailPage(
         ) {
             PluginInfoSection(plugin)
 
-            if (detailCard != null) {
+            if (plugin.isEnabled && plugin.loadError == null && detailCard != null) {
                 Spacer(modifier = Modifier.height(16.dp))
                 PluginDetailCardView(detailCard!!)
             }
 
+            Spacer(modifier = Modifier.height(24.dp))
+
+            PluginScopeSection(
+                plugin = plugin,
+                onToggle = { viewModel.togglePlugin(pluginId, it) },
+                onSave = { viewModel.setPluginScope(pluginId, it) },
+            )
             Spacer(modifier = Modifier.height(24.dp))
 
             // 文件夹归属选择器

@@ -71,7 +71,7 @@ object RegexOutputTransformer : OutputMessageTransformer, KoinComponent {
         ctx: TransformerContext,
         messages: List<UIMessage>,
     ): List<UIMessage> = messages.replaceRegexesForDisplay(
-        ctx.assistant, ctx.conversationId, visual = false, globalRegexes = ctx.settings.globalRegexes,
+        ctx.assistant, ctx.conversationId, visual = false, globalRegexes = ctx.settings.globalRegexesFor(ctx.assistant.id),
     )
 }
 
@@ -82,6 +82,6 @@ object RegexVisualTransformer : OutputMessageTransformer {
         ctx: TransformerContext,
         messages: List<UIMessage>,
     ): List<UIMessage> = messages.replaceRegexesForDisplay(
-        ctx.assistant, ctx.conversationId, visual = true, globalRegexes = ctx.settings.globalRegexes,
+        ctx.assistant, ctx.conversationId, visual = true, globalRegexes = ctx.settings.globalRegexesFor(ctx.assistant.id),
     )
 }

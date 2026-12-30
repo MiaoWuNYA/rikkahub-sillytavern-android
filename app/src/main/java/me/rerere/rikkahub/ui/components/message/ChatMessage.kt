@@ -385,7 +385,7 @@ internal fun MessagePartsBlock(
         assistant?.id,
         assistant?.regexes,
         assistant?.tavernData,
-        settings.globalRegexes,
+        settings.globalRegexesFor(assistant?.id),
         settings.modeInjections,
         settings.huadengSettings.tavernPresets,
         extraModeInjectionIds,
