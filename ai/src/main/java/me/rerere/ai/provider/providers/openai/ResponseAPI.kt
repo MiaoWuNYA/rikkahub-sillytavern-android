@@ -196,25 +196,23 @@ class ResponseAPI(
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                var exception = t
-
-                t?.printStackTrace()
-                println("[onFailure] 发生错误: ${t?.javaClass?.name} ${t?.message} / $response")
-
-                val bodyRaw = response?.body?.stringSafe()
-                    ?: response?.takeIf { !it.isSuccessful }?.let { runCatching { it.body.string() }.getOrNull() }
+                if (t != null) {
+                    close(t)
+                    return
+                }
+                var exception: Throwable? = null
+                var bodyRaw: String? = null
                 try {
+                    bodyRaw = response?.body?.stringSafe() ?: response?.takeUnless { it.isSuccessful }?.body?.string()
                     if (!bodyRaw.isNullOrBlank()) {
                         val bodyElement = Json.parseToJsonElement(bodyRaw)
                         logResponseContent(TAG) { "onFailure: $bodyElement" }
                         exception = bodyElement.parseErrorDetail()
                         Log.i(TAG, "onFailure: $exception")
-                    } else if (exception == null && response != null && !response.isSuccessful) {
+                    } else if (response != null) {
                         exception = Exception("HTTP ${response.code} ${response.message} (${request.url})".trim())
                     }
                 } catch (e: Throwable) {
-                    Log.w(TAG, "onFailure: failed to parse from $bodyRaw")
-                    e.printStackTrace()
                     val statusPart = listOfNotNull(
                         response?.code?.let { "HTTP $it" },
                         response?.message?.takeIf { it.isNotBlank() },
@@ -226,10 +224,10 @@ class ResponseAPI(
                             "(${request.url})",
                             preview.takeIf { it.isNotBlank() },
                         ).joinToString(": "),
-                        t,
+                        e,
                     )
                 } finally {
-                    close(exception)
+                    close(exception ?: Exception("Stream failed"))
                 }
             }
 
@@ -729,6 +727,7 @@ class ResponseAPI(
                                 )
                             }
 
+                            "refusal" -> part.refusalText()?.let { parts.add(UIMessagePart.Text(it)) }
                             else -> error("unknown part type $partType")
                         }
                     }
@@ -747,7 +746,10 @@ class ResponseAPI(
                 role = MessageRole.ASSISTANT,
                 parts = parts,
             ),
-            finishReason = jsonObject["status"]?.jsonPrimitive?.contentOrNull,
+            finishReason = jsonObject["status"]?.jsonPrimitive?.contentOrNull?.let { status ->
+                val reason = jsonObject["incomplete_details"]?.jsonObjectOrNull?.get("reason")?.jsonPrimitive?.contentOrNull
+                if (status == "incomplete" && reason != null) "$status:$reason" else status
+            },
             usage = parseTokenUsage(jsonObject["usage"]?.jsonObject)
         )
     }
@@ -764,6 +766,9 @@ class ResponseAPI(
         )
     }
 }
+
+internal fun JsonObject.refusalText(): String? =
+    get("refusal")?.jsonPrimitiveOrNull?.contentOrNull ?: get("text")?.jsonPrimitiveOrNull?.contentOrNull
 
 // function_call_output.output 可以是字符串，也可以是 input_text 等内容数组
 internal fun JsonObject.functionCallOutputText(): String = when (val output = get("output")) {

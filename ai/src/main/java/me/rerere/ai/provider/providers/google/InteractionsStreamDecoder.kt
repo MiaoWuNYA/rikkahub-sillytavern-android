@@ -16,6 +16,7 @@ import me.rerere.common.http.jsonArrayOrNull
 import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.common.http.jsonPrimitiveOrNull
 import me.rerere.common.http.stringOrNull
+import kotlin.uuid.Uuid
 
 /**
  * Interactions API 的流按 step 组织：`step.start` → `step.delta`* → `step.stop`，
@@ -25,6 +26,7 @@ internal class InteractionsStreamDecoder(
     private val fallbackModel: String? = null,
 ) : StreamChunkDecoder {
     private val steps = linkedMapOf<Int, StepState>()
+    private val fallbackInteractionId by lazy { Uuid.random().toString() }
     private var interactionId: String? = null
     private var model: String? = null
     private var status: String? = null
@@ -73,11 +75,11 @@ internal class InteractionsStreamDecoder(
         }
     }
 
-    override fun onClosed(): List<StreamChunk> = finish()
+    override fun onClosed(): List<StreamChunk> = finish(transportEof = true)
 
     private fun captureInteraction(interaction: JsonObject?) {
         if (interaction == null) return
-        interaction.stringOrNull("id")?.let { interactionId = it }
+        interaction.stringOrNull("id")?.takeIf { it.isNotBlank() }?.let { interactionId = it }
         interaction.stringOrNull("model")?.let { model = it }
         interaction.stringOrNull("status")?.let { status = it }
     }
@@ -103,7 +105,7 @@ internal class InteractionsStreamDecoder(
 
             type == "function_call" -> listOf(
                 StreamChunk.ToolCallStart(
-                    id = state.toolCallId(interactionId),
+                    id = state.toolCallId,
                     toolName = step.stringOrNull("name") ?: "",
                     metadata = interactionsSignatureMetadata(state.signature),
                 )
@@ -118,7 +120,8 @@ internal class InteractionsStreamDecoder(
         val index = payload["index"]?.jsonPrimitiveOrNull?.intOrNull ?: return emptyList()
         val delta = payload["delta"]?.jsonObjectOrNull ?: return emptyList()
         val deltaType = delta.stringOrNull("type") ?: return emptyList()
-        // 容忍缺失的 step.start：根据 delta 类型推断 step 类型
+        // 容忍缺失的 step.start：根据 delta 类型推断 step 类型，并补发对应的 Start 事件
+        val synthesizedStart = mutableListOf<StreamChunk>()
         val state = steps.getOrPut(index) {
             val stepType = when (deltaType) {
                 "thought_summary", "thought_signature" -> "thought"
@@ -126,10 +129,23 @@ internal class InteractionsStreamDecoder(
                 "text", "image", "text_annotation_delta" -> "model_output"
                 else -> deltaType
             }
-            StepState(index, stepType, JsonObject(emptyMap()))
+            val raw = if (deltaType == "arguments_delta") delta else JsonObject(emptyMap())
+            StepState(index, stepType, raw).also { created ->
+                when (stepType) {
+                    "thought" -> synthesizedStart += StreamChunk.ReasoningStart(
+                        created.reasoningId,
+                        interactionsSignatureMetadata(created.signature),
+                    )
+                    "function_call" -> synthesizedStart += StreamChunk.ToolCallStart(
+                        id = created.toolCallId,
+                        toolName = delta.stringOrNull("name").orEmpty(),
+                        metadata = interactionsSignatureMetadata(created.signature),
+                    )
+                }
+            }
         }
 
-        return when (deltaType) {
+        val deltaChunks = when (deltaType) {
             "text", "image" -> contentDelta(state, delta)
             "text_annotation_delta" -> delta["annotations"].toInteractionsAnnotations()
                 .takeIf { it.isNotEmpty() }
@@ -151,7 +167,7 @@ internal class InteractionsStreamDecoder(
                     emptyList()
                 } else {
                     state.hasArgumentsDelta = true
-                    listOf(StreamChunk.ToolCallDelta(state.toolCallId(interactionId), inputDelta = arguments))
+                    listOf(StreamChunk.ToolCallDelta(state.toolCallId, inputDelta = arguments))
                 }
             }
 
@@ -166,6 +182,7 @@ internal class InteractionsStreamDecoder(
                 if (isServerToolCall) listOf(state.serverToolStart()) else emptyList()
             }
         }
+        return if (synthesizedStart.isEmpty()) deltaChunks else synthesizedStart + deltaChunks
     }
 
     private fun contentDelta(state: StepState, content: JsonObject): List<StreamChunk> =
@@ -218,7 +235,7 @@ internal class InteractionsStreamDecoder(
         )
 
         state.type == "function_call" -> buildList {
-            val id = state.toolCallId(interactionId)
+            val id = state.toolCallId
             val metadata = interactionsSignatureMetadata(state.signature)
             // 非增量返回时参数直接放在 step.start 的 arguments 里
             val initialArguments = state.raw["arguments"]?.jsonObjectOrNull
@@ -249,18 +266,23 @@ internal class InteractionsStreamDecoder(
         else -> emptyList()
     }
 
-    private fun finish(): List<StreamChunk> {
+    private fun finish(transportEof: Boolean = false): List<StreamChunk> {
         if (finished) return emptyList()
         finished = true
+        val truncatedTool = transportEof &&
+            steps.values.any { it.type == "function_call" } &&
+            status !in setOf("completed", "requires_action")
         return buildList {
-            // 连接提前断开时，未完成的服务端工具结果没有可回传的内容，不物化
-            steps.values.filterNot { isInteractionsServerToolResult(it.type) }.forEach { addAll(closeStep(it)) }
+            // 连接提前断开时，未完成的服务端工具结果与截断的函数调用不物化为正常结束
+            steps.values
+                .filterNot { isInteractionsServerToolResult(it.type) || (truncatedTool && it.type == "function_call") }
+                .forEach { addAll(closeStep(it)) }
             steps.clear()
-            add(StreamChunk.Finish(status, interactionId, model ?: fallbackModel))
+            add(StreamChunk.Finish(if (truncatedTool) "incomplete:tool_stream_eof" else status, interactionId, model ?: fallbackModel))
         }
     }
 
-    private class StepState(val index: Int, val type: String, var raw: JsonObject) {
+    private inner class StepState(val index: Int, val type: String, var raw: JsonObject) {
         var signature: String? = raw.stringOrNull("signature")?.takeIf { it.isNotEmpty() }
         var textId: String? = null
         var hasArgumentsDelta = false
@@ -270,8 +292,11 @@ internal class InteractionsStreamDecoder(
 
         fun nextPartId(kind: String): String = "step-$index:$kind-${++partSequence}"
 
-        fun toolCallId(interactionId: String?): String =
-            raw.stringOrNull("id") ?: "${interactionId ?: "interaction"}:tool-$index"
+        // interaction.completed 可能才带回 interaction ID，已发出的调用 ID 必须保持不变。
+        val toolCallId: String by lazy {
+            raw.stringOrNull("id")?.takeIf { it.isNotBlank() }
+                ?: "${interactionId ?: fallbackInteractionId}:tool-$index"
+        }
 
         fun closeText(): List<StreamChunk> =
             textId?.let {

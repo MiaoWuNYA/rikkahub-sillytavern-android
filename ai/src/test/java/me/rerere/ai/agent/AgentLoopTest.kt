@@ -23,6 +23,7 @@ import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -117,6 +118,145 @@ class AgentLoopTest {
         assertEquals(listOf("search"), second.params.tools.map { it.name })
         // 第二步新生成的 part 从工具调用之后开始
         assertEquals(listOf(0, 1), hooks.newPartsFrom)
+    }
+
+    @Test
+    fun `reused ids keep both calls and results in the next provider request`() = runTest {
+        for (stream in listOf(true, false)) {
+            val inputs = listOf("""{"q":"first"}""", """{"q":"second"}""")
+            val received = mutableListOf<String>()
+            val search = tool("search") { args ->
+                received += args.toString()
+                listOf(UIMessagePart.Text(args.jsonObject.getValue("q").jsonPrimitive.content))
+            }
+            for (input in inputs) {
+                if (stream) {
+                    provider.stream {
+                        toolCall("shared", "search", input)
+                        emit(StreamChunk.Finish("tool_calls"))
+                    }
+                } else {
+                    provider.result(assistant(UIMessagePart.Tool("shared", "search", input)), finishReason = "tool_calls")
+                }
+            }
+            if (stream) {
+                provider.stream { text("done"); finish() }
+            } else {
+                provider.result(UIMessage.assistant("done"))
+            }
+
+            val start = provider.requests.size
+            val finished = runToEnd(request(stream = stream, tools = listOf(search))).finished()
+            assertEquals(inputs, received)
+            val calls = provider.requests[start + 2].messages.last().getTools()
+            assertEquals(listOf("shared", "shared"), calls.map { it.toolCallId })
+            assertEquals(inputs, calls.map { it.input })
+            assertEquals(listOf("first", "second"), calls.map { it.outputText() })
+            assertEquals(provider.requests[start + 1].messages.last().getTools().single(), calls.first())
+            assertEquals(calls, finished.message.getTools())
+        }
+    }
+
+    @Test
+    fun `interrupted reused id leaves the previous result intact even in previews`() = runTest {
+        val previous = UIMessagePart.Tool("shared", "search", "{}", output = ok())
+        val events = mutableListOf<AgentEvent>()
+        provider.stream {
+            toolCall("shared", "search", """{"q":1}""")
+            emit(StreamChunk.Finish("SAFETY"))
+            emit(StreamChunk.Finish("stop"))
+        }
+        val failure = runCatching {
+            runAgent(request(messages = listOf(assistant(previous)), maxSteps = 1), hooks).toList(events)
+        }.exceptionOrNull()
+        assertTrue(failure is IllegalStateException)
+        assertTrue(events.isNotEmpty())
+        for (event in events.filterIsInstance<AgentEvent.MessageUpdated>()) {
+            assertEquals(listOf(previous), event.message.getTools())
+        }
+    }
+
+    @Test
+    fun `interrupted tools cannot run or be resumed from a preview`() = runTest {
+        var runs = 0
+        val tools = listOf(tool("search") { runs++; ok() })
+        for (reason in listOf(
+            null, "incomplete:tool_stream_eof", "incomplete:max_output_tokens", "length", "MAX_TOKENS",
+            "max_completion_tokens", "context_length_exceeded", "SAFETY", "MALFORMED_FUNCTION_CALL", "error:timeout",
+        )) {
+            provider.stream {
+                text("checking")
+                emit(StreamChunk.ToolCallStart("call", "search"))
+                if (reason != null) {
+                    emit(StreamChunk.ToolCallDelta("call", inputDelta = "{}"))
+                    emit(StreamChunk.ToolCallEnd("call"))
+                    emit(StreamChunk.Finish(reason))
+                }
+            }
+            val events = mutableListOf<AgentEvent>()
+            val failure = runCatching {
+                runAgent(request(tools = tools, maxSteps = 1), hooks).toList(events)
+            }.exceptionOrNull()
+            if (reason == null || reason == "incomplete:tool_stream_eof") assertTrue(failure is IOException)
+            else assertTrue(failure is IllegalStateException)
+            val preview = (events.last() as AgentEvent.MessageUpdated).message
+            assertEquals(listOf("checking"), preview.texts())
+            assertTrue(preview.getTools().isEmpty())
+        }
+        assertEquals(0, runs)
+    }
+
+    @Test
+    fun `non streaming truncation blocks new calls but keeps text and server results`() = runTest {
+        var runs = 0
+        val tools = listOf(tool("search") { runs++; ok() })
+        val call = UIMessagePart.Tool("call", "search", "{}")
+        for (reason in listOf("incomplete", "max_tokens", "length", "max_completion_tokens", "refusal", "OTHER", "in_progress")) {
+            provider.result(assistant(call), finishReason = reason)
+            val failure = runCatching { runToEnd(request(tools = tools, stream = false, maxSteps = 1)) }.exceptionOrNull()
+            assertTrue(failure is IllegalStateException)
+        }
+        provider.result(assistant(call).copy(finishReason = "SAFETY"), finishReason = "completed")
+        val conflict = runCatching { runToEnd(request(tools = tools, stream = false, maxSteps = 1)) }.exceptionOrNull()
+        assertTrue(conflict is IllegalStateException)
+        provider.result(assistant(call.copy(output = ok()), UIMessagePart.Text("partial")), finishReason = "length")
+        val result = runToEnd(request(tools = tools, stream = false)).finished().message
+        assertEquals(listOf("partial"), result.texts())
+        assertEquals("length", result.finishReason)
+        assertTrue(result.tool("call").isExecuted)
+        assertEquals(0, runs)
+    }
+
+    @Test
+    fun `approval cannot resume a call from an abnormal response`() = runTest {
+        var runs = 0
+        val search = tool("search", needsApproval = true) { runs++; ok() }
+        val call = UIMessagePart.Tool("call", "search", "{}", approvalState = ToolApprovalState.Approved)
+        for (reason in listOf("max_completion_tokens", "context_length_exceeded", "UNEXPECTED_TOOL_CALL", "refusal")) {
+            val reply = assistant(call).copy(finishReason = reason)
+            val failure = runCatching {
+                runToEnd(request(messages = listOf(reply), tools = listOf(search)))
+            }.exceptionOrNull()
+            assertTrue(reason, failure is IllegalStateException)
+        }
+        assertEquals(0, runs)
+        assertTrue(provider.requests.isEmpty())
+    }
+
+    @Test
+    fun `closed no argument calls can omit finish and interrupted attempts do not leak into retries`() = runTest {
+        var runs = 0
+        val tools = listOf(tool("search") { runs++; ok() })
+        provider.stream { emit(StreamChunk.ToolCallStart("partial", "search")) }
+        provider.stream {
+            emit(StreamChunk.ToolCallStart("complete", "search"))
+            emit(StreamChunk.ToolCallEnd("complete"))
+        }
+        provider.stream { text("answer"); emit(StreamChunk.Finish("length")) }
+        val events = runToEnd(request(tools = tools, retry = RetryPolicy.NETWORK))
+        assertEquals(1, events.filterIsInstance<AgentEvent.Retrying>().size)
+        assertEquals(listOf("complete"), events.finished().message.getTools().map { it.toolCallId })
+        assertEquals(1, runs)
     }
 
     @Test
@@ -463,6 +603,17 @@ class AgentLoopTest {
     }
 
     @Test
+    fun `non-streaming steps preserve and deduplicate citations`() = runTest {
+        val a = UIMessageAnnotation.UrlCitation("a", "https://example.org/a")
+        val b = UIMessageAnnotation.UrlCitation("b", "https://example.org/b")
+        provider.result(assistant(UIMessagePart.Tool("call-1", "search", "{}")).copy(annotations = listOf(a)))
+        provider.result(UIMessage.assistant("answer").copy(annotations = listOf(b, a)))
+
+        val events = runToEnd(request(tools = listOf(tool("search")), stream = false))
+        assertEquals(listOf(a, b), events.finished().message.annotations)
+    }
+
+    @Test
     fun `non-streaming steps merge into the same message`() = runTest {
         provider.result(
             assistant(UIMessagePart.Text("let me search"), UIMessagePart.Tool("call-1", "search", "{}")),
@@ -509,8 +660,10 @@ private class FakeProvider : Provider<ProviderSetting> {
         streams += block
     }
 
-    fun result(message: UIMessage, usage: TokenUsage? = null) {
-        results += TextGenerationResult(id = "result", model = "test-model", message = message, usage = usage)
+    fun result(message: UIMessage, usage: TokenUsage? = null, finishReason: String? = null) {
+        results += TextGenerationResult(
+            id = "result", model = "test-model", message = message, usage = usage, finishReason = finishReason,
+        )
     }
 
     override suspend fun listModels(providerSetting: ProviderSetting): List<Model> = emptyList()

@@ -1,5 +1,6 @@
 package me.rerere.ai.provider.providers.google
 
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
@@ -22,6 +23,7 @@ import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.json
+import me.rerere.ai.util.parseErrorDetail
 import me.rerere.common.http.jsonPrimitiveOrNull
 import kotlin.time.Clock
 
@@ -39,6 +41,10 @@ internal class GoogleStreamDecoder(
         if (event.data == "[DONE]") return DecodeResult(finish(), completed = true)
 
         val jsonData = json.parseToJsonElement(event.data).jsonObject
+        jsonData["error"]?.takeUnless { it is JsonNull }?.let {
+            finished = true
+            throw it.parseErrorDetail()
+        }
         val blockedReason = jsonData["promptFeedback"]?.jsonObject
             ?.get("blockReason")?.jsonPrimitiveOrNull?.contentOrNull
         if (blockedReason != null) error("Prompt feedback: $blockedReason")
@@ -129,8 +135,9 @@ internal class GoogleStreamDecoder(
         part.containsKey("inlineData") -> {
             val inlineData = part["inlineData"]!!.jsonObject
             val mimeType = inlineData["mimeType"]?.jsonPrimitive?.contentOrNull ?: "image/png"
-            require(mimeType.startsWith("image/")) { "Only image mime type is supported" }
-            if (part["thought"]?.jsonPrimitive?.booleanOrNull == true) {
+            if (!mimeType.startsWith("image/")) {
+                null
+            } else if (part["thought"]?.jsonPrimitive?.booleanOrNull == true) {
                 UIMessagePart.Reasoning("[Draft Image]\n", Clock.System.now(), null)
             } else {
                 UIMessagePart.Image(
@@ -188,6 +195,8 @@ internal class GoogleStreamDecoder(
                             addAll(closeReasoning())
                             addAll(closeImage())
                             addAll(closeTools())
+                            // 签名只属于已收到的内容，后续内容另起一段。
+                            if (textHasMetadata) addAll(closeText())
                             val id = textId ?: nextId(responseId, "text").also {
                                 textId = it
                                 add(StreamChunk.TextStart(it, part.metadata))
@@ -202,6 +211,7 @@ internal class GoogleStreamDecoder(
                         addAll(closeText())
                         addAll(closeImage())
                         addAll(closeTools())
+                        if (reasoningHasMetadata) addAll(closeReasoning())
                         val id = reasoningId ?: nextId(responseId, "reasoning").also {
                             reasoningId = it
                             add(StreamChunk.ReasoningStart(it, part.metadata))

@@ -30,7 +30,8 @@ internal class ClaudeStreamDecoder : StreamChunkDecoder {
         if (event.data == "[DONE]") return DecodeResult(finish(), completed = true)
 
         val dataJson = json.parseToJsonElement(event.data).jsonObject
-        if (event.event == "error") {
+        val eventType = event.event?.takeIf { it.isNotBlank() } ?: dataJson["type"]?.jsonPrimitive?.contentOrNull
+        if (eventType == "error") {
             throw (dataJson["error"] ?: dataJson).parseErrorDetail()
         }
 
@@ -47,7 +48,7 @@ internal class ClaudeStreamDecoder : StreamChunkDecoder {
             val index = dataJson["index"]?.jsonPrimitive?.intOrNull
             val contentBlock = dataJson["content_block"]?.jsonObject
 
-            if (event.event == "content_block_start" && index != null && contentBlock != null) {
+            if (eventType == "content_block_start" && index != null && contentBlock != null) {
                 val kind = contentBlock["type"]?.jsonPrimitive?.contentOrNull ?: ""
                 val blockId = contentBlock["id"]?.jsonPrimitive?.contentOrNull
                     ?: contentBlock["tool_use_id"]?.jsonPrimitive?.contentOrNull
@@ -109,7 +110,7 @@ internal class ClaudeStreamDecoder : StreamChunkDecoder {
                 }
             }
 
-            if (event.event == "content_block_delta" && index != null) {
+            if (eventType == "content_block_delta" && index != null) {
                 val block = blocks[index] ?: error("Unknown content block index: $index")
                 val delta = dataJson["delta"]?.jsonObject ?: JsonObject(emptyMap())
                 when (delta["type"]?.jsonPrimitive?.contentOrNull) {
@@ -142,28 +143,30 @@ internal class ClaudeStreamDecoder : StreamChunkDecoder {
                 }
             }
 
-            if (event.event == "content_block_stop" && index != null) {
+            if (eventType == "content_block_stop" && index != null) {
                 val block = blocks.remove(index) ?: error("Unknown content block index: $index")
                 endBlock(block)?.let(::add)
             }
         }
 
-        return if (event.event == "message_stop") {
+        return if (eventType == "message_stop") {
             DecodeResult(chunks + finish(), completed = true)
         } else {
             DecodeResult(chunks)
         }
     }
 
-    override fun onClosed(): List<StreamChunk> = finish()
+    override fun onClosed(): List<StreamChunk> = finish(transportEof = true)
 
-    private fun finish(): List<StreamChunk> {
+    private fun finish(transportEof: Boolean = false): List<StreamChunk> {
         if (finished) return emptyList()
         finished = true
         return buildList {
-            blocks.values.mapNotNull(::endBlock).forEach(::add)
+            // 有 stop_reason 的兼容服务可省略 message_stop；裸 EOF 不能代替工具块结束。
+            val interrupted = transportEof && finishReason.isNullOrBlank() && blocks.values.any { it.kind == "tool_use" }
+            blocks.values.filterNot { interrupted && it.kind == "tool_use" }.mapNotNull(::endBlock).forEach(::add)
             blocks.clear()
-            add(StreamChunk.Finish(finishReason, responseId, responseModel))
+            add(StreamChunk.Finish(if (interrupted) "incomplete:tool_stream_eof" else finishReason, responseId, responseModel))
         }
     }
 

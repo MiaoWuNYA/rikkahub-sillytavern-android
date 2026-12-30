@@ -31,6 +31,14 @@ class ResponseApiStreamDecoderTest {
     private val api = ResponseAPI(OkHttpClient())
 
     @Test
+    fun `non streaming incomplete output includes the same reason as streaming`() {
+        val response = json.parseToJsonElement(
+            """{"output":[],"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}"""
+        ).jsonObject
+        assertEquals("incomplete:max_output_tokens", api.parseResponseOutput(response).finishReason)
+    }
+
+    @Test
     fun `incomplete response should preserve terminal metadata and usage`() {
         val decoder = ResponseApiStreamDecoder()
         val result = decoder.accept(SseEvent(
@@ -240,6 +248,44 @@ class ResponseApiStreamDecoderTest {
     }
 
     @Test
+    fun `output_item_done should emit function_call arguments when no delta preceded it`() {
+        val decoder = ResponseApiStreamDecoder()
+        val chunks = buildList {
+            addAll(decoder.decode(buildJsonObject {
+                put("type", "response.output_item.added")
+                put("output_index", 0)
+                put("item", buildJsonObject {
+                    put("type", "function_call")
+                    put("id", "fc_item_1")
+                    put("call_id", "call_done_only")
+                    put("name", "database_query")
+                    put("arguments", "")
+                })
+            }))
+            addAll(decoder.decode(buildJsonObject {
+                put("type", "response.output_item.done")
+                put("output_index", 0)
+                put("item", buildJsonObject {
+                    put("type", "function_call")
+                    put("id", "fc_item_1")
+                    put("call_id", "call_done_only")
+                    put("name", "database_query")
+                    put("arguments", """{"query":"done_only"}""")
+                })
+            }))
+        }
+
+        val handler = StreamChunkHandler(Model(modelId = "test-model"))
+        val messages = chunks.fold(listOf(UIMessage.user("call"))) { msgs, chunk ->
+            handler.handle(msgs, chunk)
+        }
+        val tool = messages.last().parts.filterIsInstance<UIMessagePart.Tool>().single()
+        assertEquals("call_done_only", tool.toolCallId)
+        assertEquals("database_query", tool.toolName)
+        assertEquals("""{"query":"done_only"}""", tool.input)
+    }
+
+    @Test
     fun `text continued in the same item after server tools should become a new part`() {
         // xAI：搜索前后的正文都写在同一个 message item 里
         val decoder = ResponseApiStreamDecoder()
@@ -377,6 +423,66 @@ class ResponseApiStreamDecoderTest {
     }
 
     @Test
+    fun `empty arguments done waits for final item without duplicate tool events`() {
+        val decoder = ResponseApiStreamDecoder()
+        val chunks = buildList {
+            addAll(decoder.decode(functionCallItemEvent("response.output_item.added", "fc_1")))
+            addAll(decoder.decode(buildJsonObject {
+                put("type", "response.function_call_arguments.done")
+                put("item_id", "fc_1")
+                put("arguments", "")
+            }))
+            addAll(decoder.decode(functionCallItemEvent("response.output_item.done", "fc_1", """{"query":"Kotlin"}""")))
+            addAll(decoder.onClosed())
+        }
+        assertSingleSearchTool(chunks)
+        assertEquals(1, chunks.count { it is StreamChunk.ToolCallStart })
+        assertEquals(1, chunks.count { it is StreamChunk.ToolCallDelta })
+        assertEquals(StreamChunk.Finish(), chunks.last())
+    }
+
+    @Test
+    fun `incomplete item status survives a missing response terminal event`() {
+        val decoder = ResponseApiStreamDecoder()
+        decoder.decode(functionCallItemEvent("response.output_item.added", "fc_1"))
+        decoder.decode(buildJsonObject {
+            put("type", "response.output_item.done")
+            put("item", buildJsonObject {
+                put("type", "function_call")
+                put("id", "fc_1")
+                put("call_id", "call_1")
+                put("status", "incomplete")
+            })
+        })
+        assertEquals(listOf(StreamChunk.Finish("incomplete:function_call")), decoder.onClosed())
+    }
+
+    @Test
+    fun `bare EOF distinguishes open tools from completed calls and explicit terminal events`() {
+        fun started() = ResponseApiStreamDecoder().apply {
+            decode(functionCallItemEvent("response.output_item.added", "fc_1"))
+        }
+        val interrupted = started()
+        assertEquals(listOf(StreamChunk.Finish("incomplete:tool_stream_eof")), interrupted.onClosed())
+        assertTrue(interrupted.onClosed().isEmpty())
+
+        val closed = started()
+        closed.decode(functionCallItemEvent("response.output_item.done", "fc_1"))
+        assertEquals(listOf(StreamChunk.Finish()), closed.onClosed())
+        assertEquals(
+            listOf(StreamChunk.ToolCallEnd("call_1"), StreamChunk.Finish()),
+            started().accept(SseEvent(data = "[DONE]")).chunks,
+        )
+        val argsDone = started()
+        argsDone.decode(buildJsonObject {
+            put("type", "response.function_call_arguments.done")
+            put("item_id", "fc_1")
+            put("arguments", "{}")
+        })
+        assertEquals(listOf(StreamChunk.Finish()), argsDone.onClosed())
+    }
+
+    @Test
     fun `function call arguments without item_id should fall back to call_id`() {
         val decoder = ResponseApiStreamDecoder()
         val chunks = buildList {
@@ -500,7 +606,7 @@ class ResponseApiStreamDecoderTest {
         assertEquals(1, chunks.count { it is StreamChunk.ToolCallEnd })
     }
 
-    private fun functionCallItemEvent(type: String, id: String?) = buildJsonObject {
+    private fun functionCallItemEvent(type: String, id: String?, arguments: String = "") = buildJsonObject {
         put("type", type)
         put("output_index", 1)
         put("item", buildJsonObject {
@@ -508,7 +614,7 @@ class ResponseApiStreamDecoderTest {
             id?.let { put("id", it) }
             put("call_id", "call_1")
             put("name", "search_web")
-            put("arguments", "")
+            put("arguments", arguments)
         })
     }
 
