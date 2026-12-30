@@ -10,6 +10,8 @@ import kotlin.uuid.Uuid
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.globalRegexScripts
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.AssistantAffectScope
+import me.rerere.rikkahub.data.model.replaceRegexes
 import me.rerere.rikkahub.data.st.runtime.enabledPresetGroups
 import me.rerere.rikkahub.data.st.script.enabledPresetGroupsCompat
 
@@ -203,4 +205,31 @@ internal fun parseRegexScript(element: JsonElement): RegexScript? {
         minDepth = intOf("minDepth", "min_depth"),
         maxDepth = intOf("maxDepth", "max_depth"),
     )
+}
+
+private const val EDITABLE_PREFIX = "editable:"
+
+internal fun List<RegexScript>.editableIds(): Set<String> = mapNotNullTo(hashSetOf()) {
+    if (it.id.startsWith(EDITABLE_PREFIX)) it.id.removePrefix(EDITABLE_PREFIX) else null
+}
+
+/** 原生气泡和 Web 使用相同的显示规则；普通用户规则已写入消息。 */
+internal fun String.renderRegexText(
+    assistant: Assistant?,
+    scripts: List<RegexScript>,
+    scope: AssistantAffectScope,
+    placement: Int,
+    depth: Int?,
+    substitute: (String) -> String = { it },
+): String {
+    val active = scripts.filter { script ->
+        (scope != AssistantAffectScope.USER || script.markdownOnly) &&
+            (assistant?.regexesEnabled != false || script.usesNativeDepth || script.sourcePresetGroup != null)
+    }
+    val mirrored = active.filter { it.sourcePresetGroup == null }.editableIds()
+    val manual = assistant?.effectiveRegexes.orEmpty().filter { rule ->
+        (scope != AssistantAffectScope.USER || rule.visualOnly) && rule.id.toString() !in mirrored
+    }
+    val text = replaceRegexes(manual, scope, visual = true, depth = depth?.plus(1) ?: 0)
+    return RegexScriptEngine.getRegexedString(substitute(text), active, placement, isMarkdown = true, depth = depth, substitute = substitute)
 }

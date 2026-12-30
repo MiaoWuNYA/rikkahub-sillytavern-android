@@ -556,18 +556,21 @@ object RegexScriptEngine {
         return pattern.length
     }
 
-    private fun isGlobalPattern(pattern: String): Boolean {
-        val slashForm = SLASH_FORM.matchEntire(pattern)
-            ?: return true
-        return slashForm.groupValues[2].contains('g', ignoreCase = true)
-    }
-
-    private val REPLACEMENT_TOKEN = Regex("\\{\\{match\\}\\}|\\$\\$|\\$&|\\$(\\d+)|\\$<([^>]+)>", RegexOption.IGNORE_CASE)
+    private val FIND_MACRO = Regex("\\{\\{[^{}]*\\}\\}")
+    private val REPLACEMENT_TOKEN = Regex("\\{\\{match\\}\\}|\\$([0-9]+)|\\$<([^>]+)>", RegexOption.IGNORE_CASE)
+    private val NATIVE_REPLACEMENT_TOKEN = Regex("\\{\\{match\\}\\}|\\$\\$|\\$&|\\$([0-9]+)|\\$<([^>]+)>", RegexOption.IGNORE_CASE)
 
     fun runRegexScript(
         script: RegexScript,
         rawString: String,
         substitute: (String) -> String = { it },
+    ): String = runRegexScript(script, rawString, substitute, substitute)
+
+    private fun runRegexScript(
+        script: RegexScript,
+        rawString: String,
+        substitute: (String) -> String,
+        substituteFind: (String) -> String,
     ): String {
         if (script.disabled) return rawString
         if (script.findRegex.isEmpty()) return rawString
@@ -578,13 +581,22 @@ object RegexScriptEngine {
             rawString
         }
 
-        val pattern = when (script.substituteRegex) {
-            SubstituteRegex.RAW -> substitute(script.findRegex)
-            SubstituteRegex.ESCAPED -> Regex("\\{\\{[^{}]*\\}\\}").replace(script.findRegex) { m ->
-                sanitizeRegexMacro(substitute(m.value))
+        val expanded = when (script.substituteRegex) {
+            SubstituteRegex.RAW -> substituteFind(script.findRegex)
+            SubstituteRegex.ESCAPED -> FIND_MACRO.replace(script.findRegex) { m ->
+                sanitizeRegexMacro(substituteFind(m.value))
             }
-            else -> script.findRegex
+            // Java Pattern 会把未转义的左花括号当作量词起点。
+            else -> if (script.usesNativeDepth) script.findRegex else FIND_MACRO.replace(script.findRegex) {
+                "\\{\\{" + it.value.substring(2, it.value.length - 2) + "\\}\\}"
+            }
         }
+        val suffix = SLASH_FORM.matchEntire(expanded)?.groupValues?.get(2)
+        // ST utils.regexFromString：重复或未知标志回退到包含斜杠的完整表达式。
+        val fallback = !script.usesNativeDepth && suffix != null &&
+            (suffix.any { it !in "gmixXsuUAJ" } || suffix.toSet().size != suffix.length)
+        if (!fallback && !script.usesNativeDepth && suffix?.any { it !in "gimsu" } == true) return rawString
+        val pattern = if (fallback) "\\$expanded" else expanded
         if (isPotentiallyCatastrophicRegex(pattern) && normalizedRaw.length >= MIN_CATASTROPHIC_INPUT_LENGTH) {
             val msg = "[regex] skipped potentially catastrophic regex on input (${normalizedRaw.length} chars): pattern=$pattern"
             warn(msg)
@@ -600,7 +612,11 @@ object RegexScriptEngine {
         }
         val scriptOptionsKey = "${script.substituteRegex}:${script.markdownOnly}:${script.promptOnly}"
         val regex = compileRegex(pattern, flags = "", scriptOptions = scriptOptionsKey) ?: return rawString
-        val global = isGlobalPattern(pattern)
+        val global = when {
+            fallback -> false
+            suffix != null -> suffix.contains('g', ignoreCase = script.usesNativeDepth)
+            else -> script.usesNativeDepth || 'g' in extractInlineRegexFlags(pattern).second
+        }
 
         // 若该脚本并非专门处理 <think>/<thinking>/<thought> 标签，但输入文本中含有未剥离的思维链块，
         val scriptTargetsThinking = pattern.contains("think", ignoreCase = true) ||
@@ -619,6 +635,8 @@ object RegexScriptEngine {
             normalizedRaw
         }
 
+        // 单遍同时识别 {{match}}、数字和命名引用，避免 {{match}}0 / {{match}}1 拼成 $00 / $01 被误解。
+        fun replacement(match: MatchResult) = buildReplacement(script, script.replaceString, match, substitute)
         val sb = StringBuilder()
         var cursor = 0
         var matched = false
@@ -636,7 +654,7 @@ object RegexScriptEngine {
                         val subMatch = regex.find(BoundedRegexCharSequence(tailAfterShield))
                         if (subMatch != null) {
                             sb.append(mVal, 0, afterShieldIdx + subMatch.range.first)
-                            sb.append(buildReplacement(script, subMatch, substitute))
+                            sb.append(replacement(subMatch))
                             sb.append(tailAfterShield, subMatch.range.last + 1, tailAfterShield.length)
                             cursor = match.range.last + 1
                             matched = true
@@ -655,7 +673,7 @@ object RegexScriptEngine {
                             sb.append(mVal, localCur, pm.range.first)
                             val exactPairMatch = regex.matchEntire(BoundedRegexCharSequence(pm.value))
                             if (exactPairMatch != null) {
-                                sb.append(buildReplacement(script, exactPairMatch, substitute))
+                                sb.append(replacement(exactPairMatch))
                             } else {
                                 sb.append(pm.value)
                             }
@@ -668,7 +686,7 @@ object RegexScriptEngine {
                         continue
                     }
                 }
-                sb.append(buildReplacement(script, match, substitute))
+                sb.append(replacement(match))
                 cursor = match.range.last + 1
                 matched = true
                 if (!global) break
@@ -693,6 +711,7 @@ object RegexScriptEngine {
     /** 组装单个匹配的替换文本（对齐 ST replace 回调 + filterString + 末尾宏替换） */
     private fun buildReplacement(
         script: RegexScript,
+        template: String,
         match: MatchResult,
         substitute: (String) -> String,
     ): String {
@@ -706,14 +725,23 @@ object RegexScriptEngine {
             return out
         }
 
-        val built = REPLACEMENT_TOKEN.replace(script.replaceString) { token ->
+        val tokens = if (script.usesNativeDepth) NATIVE_REPLACEMENT_TOKEN else REPLACEMENT_TOKEN
+        val built = tokens.replace(template) { token ->
             val num = token.groupValues[1]
             val name = token.groupValues[2]
             when {
                 token.value == "$$" -> "$"
-                token.value == "$&" || token.value.equals("{{match}}", ignoreCase = true) -> filtered(match.value)
+                token.value == "$&" -> filtered(match.value)
                 num.isNotEmpty() -> filtered(match.groupValues.getOrNull(num.toIntOrNull() ?: -1))
-                name.isNotEmpty() -> filtered((match.groups as? MatchNamedGroupCollection)?.get(name)?.value)
+                name.isNotEmpty() -> {
+                    val group = try {
+                        (match.groups as? MatchNamedGroupCollection)?.get(name)
+                    } catch (_: IllegalArgumentException) {
+                        // 未声明的命名组与越界数字组一样替换为空串。
+                        null
+                    }
+                    filtered(group?.value)
+                }
                 else -> filtered(match.value)
             }
         }
@@ -728,6 +756,7 @@ object RegexScriptEngine {
         isPrompt: Boolean = false,
         isEdit: Boolean = false,
         depth: Int? = null,
+        substituteFind: ((String) -> String)? = null,
         substitute: (String) -> String = { it },
     ): String {
         if (rawString.isEmpty()) return rawString
@@ -739,13 +768,15 @@ object RegexScriptEngine {
             if (!applies) continue
             if (isEdit && !script.runOnEdit) continue
             if (depth != null) {
+                // 聊天列表以 0 表示最新消息；发送路径已经从 1 开始。
+                val scriptDepth = if (isMarkdown && script.usesNativeDepth) depth + 1 else depth
                 val min = script.minDepth
-                if (min != null && min >= -1 && depth < min) continue
+                if (min != null && min >= -1 && scriptDepth < min) continue
                 val max = script.maxDepth
-                if (max != null && max >= 0 && depth > max) continue
+                if (max != null && max >= 0 && scriptDepth > max) continue
             }
             if (placement !in script.placement) continue
-            finalString = runRegexScript(script, finalString, substitute)
+            finalString = runRegexScript(script, finalString, substitute, substituteFind ?: substitute)
         }
         return finalString
     }
@@ -778,6 +809,7 @@ fun String.getStRegexed(
     isMarkdown: Boolean = false,
     isPrompt: Boolean = false,
     depth: Int? = null,
+    substituteFind: ((String) -> String)? = null,
 ): String {
     if (scripts.isEmpty()) return this
     return RegexScriptEngine.getRegexedString(
@@ -787,5 +819,6 @@ fun String.getStRegexed(
         isMarkdown = isMarkdown,
         isPrompt = isPrompt,
         depth = depth,
+        substituteFind = substituteFind,
     )
 }

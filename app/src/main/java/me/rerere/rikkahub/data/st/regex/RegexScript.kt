@@ -27,6 +27,9 @@ data class RegexScript(
     val maxDepth: Int? = null,
     /** [P1-3] 若来自酒馆预设内嵌正则（extensions.regex_scripts），记录所属预设组名；用户自建/全局导入为 null。 */
     val sourcePresetGroup: String? = null,
+    /** 全局 AssistantRegex 的深度从 1 开始；卡片和预设保留 ST 原始深度。 */
+    @kotlinx.serialization.Transient
+    val usesNativeDepth: Boolean = false,
 )
 
 /** ST regex_placement（public/scripts/extensions/regex/engine.js） */

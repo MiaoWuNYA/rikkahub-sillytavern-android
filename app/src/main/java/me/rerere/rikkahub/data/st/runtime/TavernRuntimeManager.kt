@@ -117,6 +117,24 @@ sealed class SlashModalRequest {
     ) : SlashModalRequest()
 }
 
+/** Decoded thirdPartyAssetUrl segments. Reject residual escapes before filesystem resolution. */
+internal fun isSafeThirdPartyCssPath(folder: String, css: String): Boolean {
+    fun safe(segment: String) = isSafeExtensionSegment(segment) && '%' !in segment && '#' !in segment
+    return safe(folder) && css.endsWith(".css", ignoreCase = true) && css.split('/').all(::safe)
+}
+
+/** JS 只提交相对读取快照改动过的顶层键；期间被宏改写或删除的键以宿主为准。 */
+internal fun mergeRuntimeVariables(base: JsonObject, edited: JsonObject, latest: JsonObject): JsonObject {
+    if (base == latest) return edited
+    val merged = latest.toMutableMap()
+    for (key in base.keys + edited.keys) {
+        if (base[key] == edited[key] || base[key] != latest[key]) continue
+        val value = edited[key]
+        if (value == null) merged.remove(key) else merged[key] = value
+    }
+    return JsonObject(merged)
+}
+
 object TavernRuntimeManager {
     private const val TAG = "TavernRuntime"
     private const val HOST = "appassets.androidplatform.net"
@@ -288,23 +306,60 @@ object TavernRuntimeManager {
     private val genHookSeqCounter = AtomicLong(0)
 
     /** [ST 1.19.0] MessageFormatter 三阶段钩子状态与挂起回调表。 */
-    @Volatile var hasMessageFormatterHooks: Boolean = false
-        private set
-    private val messageFormatterVersionCounter = AtomicLong(0)
+    data class FormatterCapabilities(
+        val ready: Boolean = false,
+        val revision: Long = 0,
+        val hasBeforeRegex: Boolean = false,
+        val hasAfterRegex: Boolean = false,
+        val hasAfterMarkdown: Boolean = false,
+        val hasUnrestrictedHooks: Boolean = false,
+    ) {
+        val active get() = ready && (hasBeforeRegex || hasAfterRegex || hasAfterMarkdown || hasUnrestrictedHooks)
+
+        fun supports(stage: String): Boolean = ready && when (stage) {
+            "beforeRegex" -> hasBeforeRegex
+            "afterRegex" -> hasAfterRegex
+            "afterMarkdown" -> hasAfterMarkdown
+            else -> false
+        }
+    }
+
+    private val _formatterCapabilities = MutableStateFlow(FormatterCapabilities())
+    val formatterCapabilitiesFlow: StateFlow<FormatterCapabilities> get() = _formatterCapabilities
+    val formatterCapabilities get() = _formatterCapabilities.value
+    val hasMessageFormatterHooks get() = formatterCapabilities.active || customMessageFormatterEvaluator != null
     private val _messageFormatterVersionFlow = MutableStateFlow(0L)
     val messageFormatterVersionFlow: StateFlow<Long> get() = _messageFormatterVersionFlow
-    val messageFormatterVersion: Long get() = messageFormatterVersionCounter.get()
+    val messageFormatterVersion: Long get() = formatterCapabilities.revision
     val pendingFormatterStages = ConcurrentHashMap<Long, CompletableDeferred<String>>()
     private val formatterStageSeqCounter = AtomicLong(0)
 
     /** Optional test/host hook for evaluating MessageFormatter stages without an Android WebView instance. */
     @Volatile
     var customMessageFormatterEvaluator: (suspend (stage: String, text: String, characterName: String, isUser: Boolean) -> String?)? = null
+        @Synchronized set(value) {
+            if (field === value) return
+            field = value
+            publishFormatterCapabilities(formatterCapabilities)
+        }
+
+    @Synchronized
+    private fun publishFormatterCapabilities(snapshot: FormatterCapabilities) {
+        val next = snapshot.copy(revision = messageFormatterVersion + 1)
+        _formatterCapabilities.value = next
+        _messageFormatterVersionFlow.value = next.revision
+    }
 
     fun updateMessageFormatterHooksState(active: Boolean) {
-        hasMessageFormatterHooks = active
-        val next = messageFormatterVersionCounter.incrementAndGet()
-        _messageFormatterVersionFlow.value = next
+        publishFormatterCapabilities(
+            FormatterCapabilities(
+                ready = true,
+                hasBeforeRegex = active,
+                hasAfterRegex = active,
+                hasAfterMarkdown = active,
+                hasUnrestrictedHooks = active,
+            ),
+        )
     }
 
     suspend fun runMessageFormatterStageAsync(
@@ -314,7 +369,6 @@ object TavernRuntimeManager {
         isUser: Boolean = false,
         timeoutMs: Long = 1_500L,
     ): String {
-        if (!hasMessageFormatterHooks) return text
         if (isInJavaBridgeCall()) return text
         customMessageFormatterEvaluator?.let { evaluator ->
             return runCatching {
@@ -323,6 +377,7 @@ object TavernRuntimeManager {
                 } ?: text
             }.getOrDefault(text)
         }
+        if (!formatterCapabilities.supports(stage)) return text
         // WebView 可能比消息文本晚就绪：短暂等待而不是立刻把原文当成最终结果。
         if (!pageReady) {
             val deadline = System.currentTimeMillis() + timeoutMs.coerceAtMost(1_500L)
@@ -344,6 +399,7 @@ object TavernRuntimeManager {
             put("isReasoning", false)
         }.toString()
         mainHandler.post {
+            if (pendingFormatterStages[seq] !== deferred || wv !== webView) return@post
             runCatching {
                 wv.evaluateJavascript(
                     "window.__rikkaRunMessageFormatterStage && window.__rikkaRunMessageFormatterStage($seq, ${JSONObject.quote(stage)}, ${JSONObject.quote(text)}, ${JSONObject.quote(ctxJson)});",
@@ -371,7 +427,7 @@ object TavernRuntimeManager {
     ): String {
         if (!hasMessageFormatterHooks) return text
         val isMain = runCatching { Looper.myLooper() == Looper.getMainLooper() && Looper.getMainLooper() != null }.getOrDefault(false)
-        if (isMain && customMessageFormatterEvaluator == null) return text
+        if (isMain) return text
         return try {
             kotlinx.coroutines.runBlocking(Dispatchers.IO) {
                 runMessageFormatterStageAsync(stage, text, characterName, isUser, timeoutMs)
@@ -743,8 +799,8 @@ object TavernRuntimeManager {
     /** 由 UI 层注入：构建当前会话的消息数组 JSON（JSR `getChatMessages` 语义）。 */
     @Volatile var chatJsonSupplier: (() -> String)? = null
 
-    /** 由 UI 层注入：JS 侧聊天记录内容变更回写（入参为楼层更新 JSON 数组，由 UI 解析并持久化）。 */
-    @Volatile var chatUpdater: ((String) -> Unit)? = null
+    /** UI 校验发起写入的会话 ID，再解析并持久化楼层更新 JSON。 */
+    @Volatile var chatUpdater: ((conversationId: String, json: String) -> Boolean)? = null
 
     /** 由 UI 层注入：当前助手卡内 `tavern_helper` 原始 JSON（JSR 卡脚本语义）。 */
     @Volatile var tavernScriptsSupplier: (() -> String)? = null
@@ -812,10 +868,10 @@ object TavernRuntimeManager {
      * 卡脚本的典型序列是 `await createChatMessages(...); await triggerSlash('/trigger')`，
      * 而 ChatService 每个入口都会 cancel 上一个 job —— 排队的异步插入会被 /trigger 直接取消。
      */
-    @Volatile var chatInserter: ((String) -> Boolean)? = null
+    @Volatile var chatInserter: ((conversationId: String, json: String) -> Boolean)? = null
 
     /** JS `deleteChatMessages` 的宿主落点（idsJson = [0, 1, ...] → 是否受理）。 */
-    @Volatile var chatDeleter: ((String) -> Boolean)? = null
+    @Volatile var chatDeleter: ((conversationId: String, json: String) -> Boolean)? = null
 
     /**
      * [v243 BUGFIX A3] 由 UI 层注入：JSR 世界书条目写入
@@ -1531,6 +1587,7 @@ object TavernRuntimeManager {
         appContext = context
         webviewCreateAtMs = System.currentTimeMillis()
         _isBootReadyFlow.value = false
+        publishFormatterCapabilities(FormatterCapabilities())
         val wv = WebView(context)
         // [P1-2] 离屏主运行时 WebView 永不需要输入焦点，禁止其抢夺软键盘焦点
         wv.isFocusable = false
@@ -1603,7 +1660,7 @@ object TavernRuntimeManager {
             }
         }
         wv.webChromeClient = RikkaWebChromeClient(context, sourceTag = "host-runtime")
-        wv.addJavascriptInterface(TavernJsBridge(), "RikkaBridge")
+        wv.addJavascriptInterface(TavernJsBridge(wv), "RikkaBridge")
         webView = wv
         recordWebViewBootStage("host-runtime", "main", "webview_create", "created offscreen host WebView")
         flushPendingFloatingAttachment()
@@ -1892,11 +1949,12 @@ object TavernRuntimeManager {
     private fun openThirdPartyAsset(path: String): WebResourceResponse? {
         val ctx = appContext ?: return notFound()
         val rest = path.removePrefix("/scripts/extensions/third-party/")
-        val segs = rest.split('/').filter { it.isNotEmpty() }
+        val segs = rest.split('/')
         if (segs.size < 2) return notFound()
         val folder = segs.first()
         if (!isSafeExtensionSegment(folder)) return notFound()
         val rel = segs.drop(1).joinToString("/")
+        if (rel.endsWith(".css", ignoreCase = true) && !isSafeThirdPartyCssPath(folder, rel)) return notFound()
         val file = resolveExtensionFile(extensionsBaseDir(ctx), folder, rel) ?: return notFound()
         return openFileResponse(file) ?: notFound()
     }
@@ -3082,7 +3140,18 @@ object TavernRuntimeManager {
      * 对内存态变量存储进行同步读写。
      */
     @Keep
-    class TavernJsBridge {
+    class TavernJsBridge(private val formatterHost: WebView? = null) {
+        private fun variablesReady(): Boolean {
+            val context = appContext ?: return false
+            return runCatching { TavernVariableStore.ensureInitialized(context) }.isSuccess
+        }
+
+        private var reportsFormatterStages = false
+        // 每个 WebView 独立绑定。焦点变化到 JS 收到刷新事件之间，旧页面不能借新焦点写变量。
+        private var boundConversationId: String? = null
+        // JS reads the whole table before patching individual swipes. Keep each WebView's
+        // baseline separate so a native insert/delete cannot be undone by an older write.
+        private var messageRowsRead: JsonArray? = null
         @JavascriptInterface
         fun getVersion(): String = TAVERN_ST_COMPAT_VERSION
 
@@ -3112,8 +3181,12 @@ object TavernRuntimeManager {
         /** ST `chat_metadata`（含 variables）。 */
         @JavascriptInterface
         fun getChatMetadataJson(): String {
-            val id = activeConversationId ?: return "{}"
+            val id = activeConversationId?.takeIf { variablesReady() }
+            if (id != boundConversationId) messageRowsRead = null
+            boundConversationId = id
+            if (id == null) return "{}"
             return buildJsonObject {
+                put("conversationId", id)
                 put("variables", TavernVariableStore.getChat(id))
             }.toString()
         }
@@ -3121,6 +3194,7 @@ object TavernRuntimeManager {
         /** ST `extension_settings`（含 variables.global）。 */
         @JavascriptInterface
         fun getSettingsJson(): String {
+            if (!variablesReady()) return "{}"
             return buildJsonObject {
                 put(
                     "variables",
@@ -3134,38 +3208,49 @@ object TavernRuntimeManager {
         /** 消息级变量（JSR `chat[i].variables[swipe]`）：数组套数组，索引对齐消息数组。 */
         @JavascriptInterface
         fun getMessageVariablesJson(): String {
-            val id = activeConversationId ?: return "[]"
-            return TavernVariableStore.getMessageVars(id).toString()
+            messageRowsRead = null
+            if (!variablesReady()) return "[]"
+            val id = boundConversationId ?: return "[]"
+            if (id != activeConversationId) return "[]"
+            val rows = TavernVariableStore.getMessageVars(id)
+            messageRowsRead = rows as? JsonArray
+            return rows.toString()
         }
 
         @JavascriptInterface
-        fun replaceMessageVariables(data: String): Boolean {
-            val id = activeConversationId ?: return false
+        fun replaceMessageVariables(data: String, id: String): Boolean {
+            if (!variablesReady()) return false
+            if (id.isBlank() || id != boundConversationId || id != activeConversationId) return false
+            val expected = messageRowsRead ?: return false
             return runCatching {
-                TavernVariableStore.replaceMessageVars(id, json.parseToJsonElement(data))
-                true
+                val rows = json.parseToJsonElement(data) as? JsonArray ?: return false
+                val saved = TavernVariableStore.replaceMessageVarsIfCurrent(id, expected, rows)
+                messageRowsRead = if (saved) rows else null
+                saved
             }.getOrDefault(false)
         }
 
         /** JSR `replaceVariables(..., {type:'chat'})` 的持久化落点。 */
         @JavascriptInterface
-        fun replaceChatVariables(data: String): Boolean {
-            val id = activeConversationId ?: return false
+        fun replaceChatVariables(data: String, id: String, previous: String): String? {
+            if (!variablesReady()) return null
+            if (id.isBlank() || id != boundConversationId || id != activeConversationId) return null
             return runCatching {
-                val obj = json.decodeFromString(JsonObject.serializer(), data)
-                TavernVariableStore.replaceChat(id, obj)
-                true
-            }.getOrDefault(false)
+                val base = json.decodeFromString(JsonObject.serializer(), previous)
+                val edited = json.decodeFromString(JsonObject.serializer(), data)
+                TavernVariableStore.mergeChat(id, base, edited).toString()
+            }.getOrNull()
         }
 
         /** JSR `replaceVariables(..., {type:'global'})` 的持久化落点。 */
         @JavascriptInterface
-        fun replaceGlobalVariables(data: String): Boolean {
+        fun replaceGlobalVariables(data: String, previous: String): String? {
+            if (!variablesReady()) return null
             return runCatching {
-                val obj = json.decodeFromString(JsonObject.serializer(), data)
-                TavernVariableStore.replaceGlobal(obj)
-                true
-            }.getOrDefault(false)
+                val base = json.decodeFromString(JsonObject.serializer(), previous)
+                val edited = json.decodeFromString(JsonObject.serializer(), data)
+                TavernVariableStore.mergeGlobal(base, edited).toString()
+            }.getOrNull()
         }
 
         /**
@@ -3239,14 +3324,14 @@ object TavernRuntimeManager {
         /** 读取 `character` / `preset` / `script` 等独立作用域变量 JSON。 */
         @JavascriptInterface
         fun getScopedVariablesJson(scopeKey: String): String {
-            if (scopeKey.isBlank()) return "{}"
+            if (scopeKey.isBlank() || !variablesReady()) return "{}"
             return TavernVariableStore.getScoped(scopeKey).toString()
         }
 
         /** 写入 `character` / `preset` / `script` 等独立作用域变量 JSON。 */
         @JavascriptInterface
         fun replaceScopedVariables(scopeKey: String, data: String): Boolean {
-            if (scopeKey.isBlank()) return false
+            if (scopeKey.isBlank() || !variablesReady()) return false
             return runCatching {
                 val obj = json.decodeFromString(JsonObject.serializer(), data)
                 TavernVariableStore.replaceScoped(scopeKey, obj)
@@ -3370,26 +3455,29 @@ object TavernRuntimeManager {
             // 变量写入已自带去抖持久化；此处为 JSR 语义兼容。
         }
 
-        /**
-         * JSR `setChatMessages` / MVU `saveChat` 写路径：
-         * JS 侧聊天记录内容变更（swipes / swipe_id / mes / is_system / name）回写宿主。
-         */
-        @JavascriptInterface
-        fun updateChatMessages(jsonText: String): Boolean {
+        private fun writeChatMessages(
+            operation: String,
+            payload: String,
+            write: ((String, String) -> Boolean)?,
+        ): Boolean {
+            val id = boundConversationId ?: return false
+            if (id != activeConversationId) return false
+            if (write == null) {
+                appendLog("warn", "[chat] $operation: not wired")
+                return false
+            }
             return try {
-                val updater = chatUpdater
-                if (updater == null) {
-                    appendLog("warn", "[chat] updateChatMessages: chatUpdater not wired")
-                    false
-                } else {
-                    updater.invoke(jsonText)
-                    true
-                }
+                write(id, payload)
             } catch (e: Exception) {
-                appendLog("error", "[chat] updateChatMessages failed: ${e.message}")
+                appendLog("error", "[chat] $operation failed: ${e.javaClass.simpleName}")
                 false
             }
         }
+
+        /** JSR `setChatMessages` / MVU `saveChat` 回写消息内容和分支。 */
+        @JavascriptInterface
+        fun updateChatMessages(jsonText: String): Boolean =
+            writeChatMessages("updateChatMessages", jsonText, chatUpdater)
 
         @JavascriptInterface
         fun closeFloatingWindow(target: String, hideForChat: Boolean): Boolean {
@@ -3436,33 +3524,13 @@ object TavernRuntimeManager {
          * rikkaST 从来没提供过它 —— 这一步抛异常后整条开局链路（含随后的 /trigger）中断。
          */
         @JavascriptInterface
-        fun insertChatMessages(jsonText: String): Boolean {
-            val inserter = chatInserter ?: run {
-                appendLog("warn", "[chat] insertChatMessages: inserter not wired")
-                return false
-            }
-            return try {
-                inserter(jsonText)
-            } catch (e: Exception) {
-                appendLog("error", "[chat] insertChatMessages failed: ${e.message}")
-                false
-            }
-        }
+        fun insertChatMessages(jsonText: String): Boolean =
+            writeChatMessages("insertChatMessages", jsonText, chatInserter)
 
         /** JSR `deleteChatMessages(messageIds)` 的宿主桥：按 0 基楼层下标数组同步删除。 */
         @JavascriptInterface
-        fun deleteChatMessages(idsJson: String): Boolean {
-            val deleter = chatDeleter ?: run {
-                appendLog("warn", "[chat] deleteChatMessages: deleter not wired")
-                return false
-            }
-            return try {
-                deleter(idsJson)
-            } catch (e: Exception) {
-                appendLog("error", "[chat] deleteChatMessages failed: ${e.message}")
-                false
-            }
-        }
+        fun deleteChatMessages(idsJson: String): Boolean =
+            writeChatMessages("deleteChatMessages", idsJson, chatDeleter)
 
         /**
          * [v243 BUGFIX A3] JS `createWorldbookEntries` 等 JSR 世界书写入 API 的宿主桥。
@@ -3498,8 +3566,10 @@ object TavernRuntimeManager {
                 /** 第三方扩展装载列表（runtime 启动时注入 script/link 用；supplier 未挂载时直接扫描磁盘目录兜底）。 */
         @JavascriptInterface
         fun getThirdPartyExtensionsJson(): String {
-            thirdPartyExtensionsSupplier?.invoke()?.takeIf { it.isNotBlank() && it != "[]" }?.let { return it }
-            val ctx = appContext ?: return thirdPartyExtensionsSupplier?.invoke() ?: "[]"
+            // An empty enabled list is authoritative, including after disabling the last extension.
+            thirdPartyExtensionsSupplier?.let { return it().ifBlank { "[]" } }
+            if (formatterHost == null) return "[]"
+            val ctx = appContext ?: return "[]"
             return runCatching {
                 val list = me.rerere.rikkahub.data.st.extensions.listExtensions(ctx)
                 me.rerere.rikkahub.data.st.extensions.buildRuntimeExtensionsJson(list, emptySet())
@@ -3593,12 +3663,15 @@ object TavernRuntimeManager {
         /** 轻量变量宏（getvar/getglobalvar/setvar）——第一版在 JS 侧做，Kotlin 提供数据。 */
         @JavascriptInterface
         fun getLocalVariableJson(): String {
-            val id = activeConversationId ?: return "{}"
+            if (!variablesReady()) return "{}"
+            val id = boundConversationId ?: return "{}"
+            if (id != activeConversationId) return "{}"
             return TavernVariableStore.getChat(id).toString()
         }
 
         @JavascriptInterface
         fun getGlobalVariableJson(): String {
+            if (!variablesReady()) return "{}"
             return TavernVariableStore.getGlobal().toString()
         }
         /** 脚本按钮上报（JSR 语义）：JS 侧按钮集/可见性变更时推送。 */
@@ -3692,11 +3765,29 @@ object TavernRuntimeManager {
 
         @JavascriptInterface
         fun onMessageFormatterHooksChanged(active: Boolean) {
-            updateMessageFormatterHooksState(active)
+            if (!reportsFormatterStages && formatterHost != null && formatterHost === webView) {
+                updateMessageFormatterHooksState(active)
+            }
+        }
+
+        @JavascriptInterface
+        fun onFormatterCapabilities(ready: Boolean, before: Boolean, after: Boolean, markdown: Boolean, unrestricted: Boolean) {
+            if (formatterHost == null || formatterHost !== webView) return
+            reportsFormatterStages = true
+            publishFormatterCapabilities(
+                FormatterCapabilities(
+                    ready = ready,
+                    hasBeforeRegex = before,
+                    hasAfterRegex = after,
+                    hasAfterMarkdown = markdown,
+                    hasUnrestrictedHooks = unrestricted,
+                ),
+            )
         }
 
         @JavascriptInterface
         fun onMessageFormatterStageResult(seq: Long, resultText: String) {
+            if (formatterHost == null || formatterHost !== webView) return
             try {
                 pendingFormatterStages.remove(seq)?.complete(resultText)
             } catch (_: Exception) {
@@ -3848,7 +3939,9 @@ object TavernRuntimeManager {
          */
         @JavascriptInterface
         fun substituteParams(text: String, contextJson: String = "{}"): String {
-            return evaluateMacrosFromJs(text, contextJson)
+            val id = boundConversationId
+            if (id != activeConversationId || !variablesReady()) return text
+            return evaluateMacrosFromJs(text, contextJson, id)
         }
 
         /**
@@ -3891,7 +3984,7 @@ object TavernRuntimeManager {
     /**
      * 供 JS 桥与单元测试直接调用的同步宏展开实现。
      */
-    internal fun evaluateMacrosFromJs(text: String, contextJson: String = "{}"): String {
+    internal fun evaluateMacrosFromJs(text: String, contextJson: String = "{}", convId: String? = activeConversationId): String {
         if (text.isEmpty() || (!text.contains("{{") && !text.contains("<USER>", ignoreCase = true) && !text.contains("<CHAR>", ignoreCase = true) && !text.contains("<BOT>", ignoreCase = true))) {
             return text
         }
@@ -3907,9 +4000,10 @@ object TavernRuntimeManager {
                 ?: "Assistant"
             val groupName = ctxObj?.optString("group", "")?.takeIf { it.isNotEmpty() } ?: ""
             val originalText = ctxObj?.optString("original", "")
-            val convId = activeConversationId
-            val localStore = object : me.rerere.rikkahub.data.st.macro.MacroVariableStore {
-                private val key = convId ?: "__st_js_local__"
+            val localStore = if (convId.isNullOrBlank()) {
+                me.rerere.rikkahub.data.st.macro.InMemoryMacroVariableStore()
+            } else object : me.rerere.rikkahub.data.st.macro.MacroVariableStore {
+                private val key = convId
                 override fun get(name: String): String? = TavernVariableStore.macroGet(key, name)
                 override fun has(name: String): Boolean = TavernVariableStore.macroHas(key, name)
                 override fun set(name: String, value: String) = TavernVariableStore.macroSet(key, name, value)
@@ -3920,8 +4014,7 @@ object TavernRuntimeManager {
                 override fun getAtKey(name: String, key: String): String? =
                     me.rerere.rikkahub.data.st.macro.MacroVarKeyOps.getAtKey(TavernVariableStore.macroGet(this.key, name), key)
                 override fun setAtKey(name: String, key: String, value: String) {
-                    val next = me.rerere.rikkahub.data.st.macro.MacroVarKeyOps.setAtKey(TavernVariableStore.macroGet(this.key, name), key, value)
-                    TavernVariableStore.macroSet(this.key, name, next)
+                    TavernVariableStore.macroSetAtKey(this.key, name, key, value)
                 }
             }
             val globalStore = object : me.rerere.rikkahub.data.st.macro.MacroVariableStore {
@@ -3935,8 +4028,7 @@ object TavernRuntimeManager {
                 override fun getAtKey(name: String, key: String): String? =
                     me.rerere.rikkahub.data.st.macro.MacroVarKeyOps.getAtKey(TavernVariableStore.macroGet(null, name), key)
                 override fun setAtKey(name: String, key: String, value: String) {
-                    val next = me.rerere.rikkahub.data.st.macro.MacroVarKeyOps.setAtKey(TavernVariableStore.macroGet(null, name), key, value)
-                    TavernVariableStore.macroSet(null, name, next)
+                    TavernVariableStore.macroSetAtKey(null, name, key, value)
                 }
             }
             val dynMacros = LinkedHashMap<String, me.rerere.rikkahub.data.st.macro.DynamicMacro>()
@@ -4056,7 +4148,7 @@ object TavernRuntimeManager {
             val worldNamesToScan = linkedSetOf<String>()
             runCatching {
                 val wnObj = JSONObject(namesRaw.ifBlank { "{}" })
-                val sel = wnObj.optJSONArray("selected_world_info")
+                val sel = wnObj.optJSONArray("selected_world_info") ?: wnObj.optJSONArray("boundCharacterBooks")
                 if (sel != null) {
                     for (i in 0 until sel.length()) {
                         sel.optString(i, "").takeIf { it.isNotBlank() }?.let { worldNamesToScan += it }
@@ -4113,8 +4205,9 @@ object TavernRuntimeManager {
                 }
             }
 
-            // Also inspect activeAssistant.tavernData.embeddedBook if bookJsons is empty
-            val embeddedEntries = activeAssistant?.tavernData?.embeddedBook?.entries.orEmpty()
+            // Materialized books are controlled by their bindings, including after deletion.
+            val embeddedEntries = if (bookJsons.isEmpty()) activeAssistant?.tavernData?.embeddedBook?.entries.orEmpty()
+                else emptyList()
             for (eb in embeddedEntries) {
                 if (eb.disable) continue
                 val entryJson = JSONObject().apply {

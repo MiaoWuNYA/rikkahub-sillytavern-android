@@ -1,17 +1,19 @@
 package me.rerere.rikkahub.ui.components.richtext
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.AssistantRegex
-import me.rerere.rikkahub.data.model.replaceRegexes
 import me.rerere.rikkahub.data.st.macro.DynamicMacro
 import me.rerere.rikkahub.data.st.macro.MacroDefinitions
 import me.rerere.rikkahub.data.st.macro.MacroEngine
@@ -21,9 +23,10 @@ import me.rerere.rikkahub.data.st.macro.MacroVarKeyOps
 import me.rerere.rikkahub.data.st.macro.MacroVariableStore
 import me.rerere.rikkahub.data.st.macro.VariableStores
 import me.rerere.rikkahub.data.st.regex.RegexScript
-import me.rerere.rikkahub.data.st.regex.RegexScriptEngine
+import me.rerere.rikkahub.data.st.regex.renderRegexText
 import me.rerere.rikkahub.data.st.runtime.StWorldInfoOutlets
 import me.rerere.rikkahub.data.st.runtime.TavernRuntimeManager
+import me.rerere.rikkahub.data.st.runtime.TavernRuntimeManager.FormatterCapabilities
 import me.rerere.rikkahub.data.st.runtime.TavernVariableStore
 import java.util.Collections
 
@@ -170,29 +173,30 @@ internal fun convertUnhandledDrawTagsToHtml(text: String): String {
     }
 }
 
-/**
- * 快速检测文本是否可能命中 JS 侧 `MessageFormatter` 扩展钩子（如 ST-iPhonie 的 `<tts>`、`<pic>`、`<bgm>`、`<sfx>`、`<phone>`、`[出图]` 或自定义测试钩子）。
- * 若当前文本不包含任何扩展多媒体/协议标签且未注入测试 evaluator，则无需跨线程等待 WebView IPC 往返，
- * 直接在 Kotlin 侧同步执行 `RegexScriptEngine`（耗时 < 2ms），彻底消除「正在应用显示正则与预设排版规则…」长等待！
- */
-internal fun shouldInvokeWebViewMessageFormatter(rawText: String): Boolean {
-    if (!TavernRuntimeManager.hasMessageFormatterHooks) return false
-    if (TavernRuntimeManager.customMessageFormatterEvaluator != null) return true
-    if (rawText.isEmpty()) return false
-    if (rawText.contains("<tts", ignoreCase = true) ||
-        rawText.contains("</tts>", ignoreCase = true) ||
-        rawText.contains("<pic", ignoreCase = true) ||
-        rawText.contains("<bgm", ignoreCase = true) ||
-        rawText.contains("<sfx", ignoreCase = true) ||
-        rawText.contains("<phone", ignoreCase = true) ||
-        rawText.contains("[出图]") ||
-        rawText.contains("[/出图]") ||
-        rawText.contains("data-sttts", ignoreCase = true) ||
-        rawText.contains("sttts-", ignoreCase = true)
-    ) {
-        return true
+internal fun shouldInvokeWebViewMessageFormatter(
+    rawText: String,
+    capabilities: FormatterCapabilities = TavernRuntimeManager.formatterCapabilities,
+    hasEvaluator: Boolean = TavernRuntimeManager.customMessageFormatterEvaluator != null,
+): Boolean = hasEvaluator || (rawText.isNotEmpty() && capabilities.active)
+
+/** Confined to one message's Compose effect on Main. Only actual starts advance the throttle. */
+internal class StFormatterSchedule {
+    private var generation = 0L
+    private var nextStartMs = 0L
+    var wasStreaming = false
+        private set
+
+    fun begin(streaming: Boolean): Long {
+        wasStreaming = streaming
+        return ++generation
     }
-    return false
+    fun isCurrent(request: Long): Boolean = generation == request
+    fun waitMs(nowMs: Long, streaming: Boolean): Long =
+        if (streaming) (nextStartMs - nowMs).coerceAtLeast(0) else 0L
+
+    fun started(nowMs: Long) {
+        nextStartMs = nowMs + 180L
+    }
 }
 
 /**
@@ -267,7 +271,7 @@ internal object StRegexTextCache {
         val userName: String?,
         val conversationId: String?,
         val varVersion: Long = 0L,
-        val formatterVersion: Long = 0L,
+        val formatterRevision: Long = 0L,
     )
 
     private val map = java.util.LinkedHashMap<CacheKey, Pair<String, String>>(32, 0.75f, true)
@@ -291,23 +295,26 @@ internal object StRegexTextCache {
         userName: String? = null,
         conversationId: String? = null,
         varVersion: Long = TavernVariableStore.mutationVersion,
-        formatterVersion: Long = TavernRuntimeManager.messageFormatterVersion,
+        formatterRevision: Long = TavernRuntimeManager.messageFormatterVersion,
     ): CacheKey {
-        val effectiveDepth = if (depth != null && scriptsUseDepthFilter(scripts, placement)) depth else null
+        val rules = assistant?.effectiveRegexes.orEmpty()
+        val effectiveDepth = depth?.takeIf {
+            scriptsUseDepthFilter(scripts, placement) || rules.any { it.minDepth > 0 || it.maxDepth > 0 }
+        }
         return CacheKey(
             textHash = text.hashCode(),
             textLen = text.length,
             scripts = scripts,
             assistantId = assistant?.id?.toString(),
             assistantName = assistant?.tavernData?.nickname?.takeIf { it.isNotBlank() } ?: assistant?.name,
-            assistantRegexes = assistant?.regexes.orEmpty(),
+            assistantRegexes = rules,
             scope = scope,
             placement = placement,
             depth = effectiveDepth,
             userName = userName,
             conversationId = conversationId,
             varVersion = varVersion,
-            formatterVersion = formatterVersion,
+            formatterRevision = formatterRevision,
         )
     }
 
@@ -345,47 +352,23 @@ private val macroDefsInitialized: Boolean by lazy {
     true
 }
 
-private class TavernVarMacroStoreAdapter(
+/** 预览、重绘和后台排版可重复求值；写宏不生效，自增/自减只显示当前值。 */
+private class ReadOnlyDisplayVariables(
     private val conversationId: String?,
+    private val global: Boolean = false,
 ) : MacroVariableStore {
-    override fun get(name: String): String? = TavernVariableStore.macroGet(conversationId, name)
-    override fun has(name: String): Boolean = TavernVariableStore.macroGet(conversationId, name) != null
-    override fun set(name: String, value: String) {
-        TavernVariableStore.macroSet(conversationId, name, value)
-    }
-    override fun del(name: String) {
-        TavernVariableStore.macroDelete(conversationId, name)
-    }
-    override fun inc(name: String): String {
-        val next = (TavernVariableStore.macroGet(conversationId, name)?.toDoubleOrNull() ?: 0.0) + 1.0
-        val formatted = if (next % 1.0 == 0.0) next.toLong().toString() else next.toString()
-        TavernVariableStore.macroSet(conversationId, name, formatted)
-        return formatted
-    }
-    override fun dec(name: String): String {
-        val next = (TavernVariableStore.macroGet(conversationId, name)?.toDoubleOrNull() ?: 0.0) - 1.0
-        val formatted = if (next % 1.0 == 0.0) next.toLong().toString() else next.toString()
-        TavernVariableStore.macroSet(conversationId, name, formatted)
-        return formatted
-    }
-    override fun add(name: String, value: String) {
-        val cur = TavernVariableStore.macroGet(conversationId, name)
-        val curNum = cur?.toDoubleOrNull()
-        val addNum = value.toDoubleOrNull()
-        val next = if (curNum != null && addNum != null) {
-            val s = curNum + addNum
-            if (s % 1.0 == 0.0) s.toLong().toString() else s.toString()
-        } else {
-            (cur ?: "") + value
-        }
-        TavernVariableStore.macroSet(conversationId, name, next)
-    }
+    private val available = global || !conversationId.isNullOrBlank()
+    override fun get(name: String): String? = if (available) TavernVariableStore.macroGet(conversationId, name) else null
+    override fun has(name: String): Boolean = available && TavernVariableStore.macroHas(conversationId, name)
     override fun getAtKey(name: String, key: String): String? =
-        MacroVarKeyOps.getAtKey(TavernVariableStore.macroGet(conversationId, name), key)
-    override fun setAtKey(name: String, key: String, value: String) {
-        val updated = MacroVarKeyOps.setAtKey(TavernVariableStore.macroGet(conversationId, name), key, value)
-        TavernVariableStore.macroSet(conversationId, name, updated)
-    }
+        MacroVarKeyOps.getAtKey(get(name), key)
+
+    override fun set(name: String, value: String) = Unit
+    override fun del(name: String) = Unit
+    override fun add(name: String, value: String) = Unit
+    override fun setAtKey(name: String, key: String, value: String) = Unit
+    override fun inc(name: String): String = get(name).orEmpty()
+    override fun dec(name: String): String = get(name).orEmpty()
 }
 
 private fun buildMacroSubstitutor(
@@ -404,7 +387,7 @@ private fun buildMacroSubstitutor(
         out = USER_MACRO_REGEX.replace(out, effectiveUser)
         out = GETVAR_MACRO_REGEX.replace(out) { m ->
             val varKey = m.groupValues[1].trim()
-            TavernVariableStore.macroGet(conversationId, varKey).orEmpty()
+            conversationId?.takeIf { it.isNotBlank() }?.let { TavernVariableStore.macroGet(it, varKey) }.orEmpty()
         }
         out = GETGLOBALVAR_MACRO_REGEX.replace(out) { m ->
             val varKey = m.groupValues[1].trim()
@@ -443,8 +426,8 @@ private fun buildMacroSubstitutor(
                         alternateGreetings = tav?.alternateGreetings.orEmpty(),
                     ),
                     variables = VariableStores(
-                        local = TavernVarMacroStoreAdapter(conversationId),
-                        global = TavernVarMacroStoreAdapter(null),
+                        local = ReadOnlyDisplayVariables(conversationId),
+                        global = ReadOnlyDisplayVariables(null, global = true),
                     ),
                     dynamicMacros = dyn,
                     outlets = StWorldInfoOutlets.snapshot(conversationId),
@@ -571,16 +554,7 @@ internal fun computePureKotlinRegexedText(
         ?: ""
     val effectiveUser = userName?.takeIf { it.isNotBlank() } ?: "User"
     val sub = buildMacroSubstitutor(charName, effectiveUser, conversationId, assistant)
-    val afterAssistantRegex = sub(text.replaceRegexes(assistant = assistant, scope = scope, visual = true))
-    val regexed = RegexScriptEngine.getRegexedString(
-        rawString = afterAssistantRegex,
-        scripts = scripts,
-        placement = placement,
-        isMarkdown = true,
-        isPrompt = false,
-        depth = depth,
-        substitute = sub,
-    )
+    val regexed = text.renderRegexText(assistant, scripts, scope, placement, depth, sub)
     return postProcessAssistantRenderedText(regexed, assistant, scripts, scope)
 }
 
@@ -619,31 +593,24 @@ internal fun computeStRegexedText(
     } else {
         text
     }
-    val afterAssistantRegex = sub(beforeRegexText.replaceRegexes(assistant = assistant, scope = scope, visual = true))
-    val regexed = RegexScriptEngine.getRegexedString(
-        rawString = afterAssistantRegex,
-        scripts = scripts,
-        placement = placement,
-        isMarkdown = true,
-        isPrompt = false,
-        depth = depth,
-        substitute = sub,
-    )
+    val regexed = beforeRegexText.renderRegexText(assistant, scripts, scope, placement, depth, sub)
     val afterFormatter = if (invokeFormatter || shouldInvokeWebViewMessageFormatter(regexed)) {
         TavernRuntimeManager.runMessageFormatterStageBlocking("afterRegex", regexed, charName, isUserMsg)
     } else {
         regexed
     }
-    val rendered = postProcessAssistantRenderedText(afterFormatter, assistant, scripts, scope)
-    StRegexTextCache.put(cacheKey, text, rendered)
+    val formatted = if (invokeFormatter) {
+        TavernRuntimeManager.runMessageFormatterStageBlocking("afterMarkdown", afterFormatter, charName, isUserMsg)
+    } else afterFormatter
+    val rendered = postProcessAssistantRenderedText(formatted, assistant, scripts, scope)
+    // A synchronous caller on Main only receives a preview; never cache that as a JS result.
+    if (!invokeFormatter) StRegexTextCache.put(cacheKey, text, rendered)
     return rendered
 }
 
 /**
  * 挂起式（非阻塞）消息正则与 ST 1.19.0 MessageFormatter 管线：
- * 供 Compose `produceState`（后台 `Dispatchers.Default`）或协程直接调用，
- * 通过 `runMessageFormatterStageAsync` 挂起等待 WebView JS 钩子完成，
- * `afterMarkdown` 阶段统一在 `MessageHtmlBlock.rememberAfterMarkdownHtml` 执行，避免重复执行两次。
+ * 缓存写入由调用方在主线程校验消息世代后执行，后台任务不能发布过期结果。
  */
 internal suspend fun computeStRegexedTextAsync(
     text: String,
@@ -655,56 +622,36 @@ internal suspend fun computeStRegexedTextAsync(
     userName: String? = null,
     conversationId: String? = null,
 ): String {
-    val rawInputText = text
-    val cleanedText = rawInputText
-    // RESIDUAL_THINK_STRIP_RE.replace(rawInputText, "").trimStart('\r', '\n')
-    val cacheKey = StRegexTextCache.keyOf(
-        text = cleanedText,
-        scripts = scripts,
-        assistant = assistant,
-        scope = scope,
-        placement = placement,
-        depth = depth,
-        userName = userName,
-        conversationId = conversationId,
-    )
-    StRegexTextCache.get(cacheKey, cleanedText)?.let { return it }
     val charName = assistant?.tavernData?.nickname?.takeIf { it.isNotBlank() }
         ?: assistant?.name?.takeIf { it.isNotBlank() }
         ?: ""
     val effectiveUser = userName?.takeIf { it.isNotBlank() } ?: "User"
     val sub = buildMacroSubstitutor(charName, effectiveUser, conversationId, assistant)
     val isUserMsg = (placement == 1)
-    val invokeFormatter = shouldInvokeWebViewMessageFormatter(cleanedText)
+    val invokeFormatter = shouldInvokeWebViewMessageFormatter(text)
     val beforeRegexText = if (invokeFormatter) {
-        TavernRuntimeManager.runMessageFormatterStageAsync("beforeRegex", cleanedText, charName, isUserMsg)
+        TavernRuntimeManager.runMessageFormatterStageAsync("beforeRegex", text, charName, isUserMsg)
     } else {
-        cleanedText
+        text
     }
-    val afterAssistantRegex = sub(beforeRegexText.replaceRegexes(assistant = assistant, scope = scope, visual = true))
-    val regexed = RegexScriptEngine.getRegexedString(
-        rawString = afterAssistantRegex,
-        scripts = scripts,
-        placement = placement,
-        isMarkdown = true,
-        isPrompt = false,
-        depth = depth,
-        substitute = sub,
-    )
+    currentCoroutineContext().ensureActive()
+    val regexed = beforeRegexText.renderRegexText(assistant, scripts, scope, placement, depth, sub)
     val afterFormatter = if (invokeFormatter || shouldInvokeWebViewMessageFormatter(regexed)) {
         TavernRuntimeManager.runMessageFormatterStageAsync("afterRegex", regexed, charName, isUserMsg)
     } else {
         regexed
     }
-    val rendered = postProcessAssistantRenderedText(afterFormatter, assistant, scripts, scope)
-    StRegexTextCache.put(cacheKey, cleanedText, rendered)
-    return rendered
+    currentCoroutineContext().ensureActive()
+    val formatted = if (invokeFormatter) {
+        TavernRuntimeManager.runMessageFormatterStageAsync("afterMarkdown", afterFormatter, charName, isUserMsg)
+    } else afterFormatter
+    return postProcessAssistantRenderedText(formatted, assistant, scripts, scope)
 }
 
 /**
  * 显示通道非阻塞渐进式正则与 MessageFormatter 管线（带首帧同步计算加速与稳定过渡保持）：
  * - 对于常规长度（<= 50KB）消息：
- *   1. 若无需触发 WebView `MessageFormatter` 钩子（例如未包含 `<tts>` / `<pic>` / `<bgm>` 等扩展标签）：
+ *   1. 若没有 WebView `MessageFormatter` 钩子：
  *      直接在首帧同步执行 Kotlin `RegexScriptEngine` 并写入缓存返回（`isComputing = false`，耗时 < 2ms），0 延迟秒出！
  *   2. 若需要触发 WebView `MessageFormatter` 钩子：首帧先同步给出 Kotlin `RegexScriptEngine` 排版结果（`isComputing = false`），
  *      同时在后台协程通过 `computeStRegexedTextAsync` 执行 WebView `MessageFormatter` 钩子并无感更新。
@@ -720,16 +667,17 @@ internal fun rememberStRegexedTextWithStatus(
     depth: Int? = null,
     userName: String? = null,
     conversationId: String? = null,
+    isStreaming: Boolean = false,
 ): StRegexRenderResult {
-    val formatterVersion by TavernRuntimeManager.messageFormatterVersionFlow.collectAsState()
-    val hasFormatterHooks = TavernRuntimeManager.hasMessageFormatterHooks
+    val capabilities by TavernRuntimeManager.formatterCapabilitiesFlow.collectAsState()
+    val hasFormatterHooks = shouldInvokeWebViewMessageFormatter(text, capabilities)
     if (scripts.isEmpty() && assistant?.regexes.isNullOrEmpty() && !hasFormatterHooks &&
         !text.contains("{{") && !text.contains("〔") && !text.contains("[出图]")
     ) {
         return StRegexRenderResult(text = text, isComputing = false)
     }
-    val lastRenderedHolder = remember(text) { mutableStateOf<String?>(null) }
-    val varVersion = TavernVariableStore.mutationVersion
+    val schedule = remember(assistant?.id, conversationId, scope, placement) { StFormatterSchedule() }
+    val varVersion by TavernVariableStore.changes.collectAsState()
     val cacheKey = remember(
         text,
         scripts,
@@ -740,8 +688,7 @@ internal fun rememberStRegexedTextWithStatus(
         userName,
         conversationId,
         varVersion,
-        formatterVersion,
-        hasFormatterHooks,
+        capabilities.revision,
     ) {
         StRegexTextCache.keyOf(
             text = text,
@@ -753,39 +700,17 @@ internal fun rememberStRegexedTextWithStatus(
             userName = userName,
             conversationId = conversationId,
             varVersion = varVersion,
-            formatterVersion = formatterVersion,
+            formatterRevision = capabilities.revision,
         )
     }
-    val cached = remember(cacheKey, text) {
-        StRegexTextCache.get(cacheKey, text)
+    // Streaming previews never enter the final-result cache. A stream ending with
+    // identical text still starts a fresh, unthrottled request.
+    val cached = remember(cacheKey, text, isStreaming) {
+        if (isStreaming || schedule.wasStreaming) null else StRegexTextCache.get(cacheKey, text)
     }
-    if (cached != null) {
-        lastRenderedHolder.value = cached
-        return StRegexRenderResult(text = cached, isComputing = false)
-    }
-
-    val needsWebViewFormatter = remember(text, hasFormatterHooks, formatterVersion) {
-        shouldInvokeWebViewMessageFormatter(text)
-    }
-
-    // 快速通道 1：<= 50KB 且无需等待 WebView MessageFormatter 钩子 → 首帧同步计算并返回，0ms 等待
-    if (!needsWebViewFormatter && text.length <= 50_000) {
-        val syncResult = remember(cacheKey, text, scripts, assistant, scope, placement, depth, userName, conversationId) {
-            computeStRegexedText(text, scripts, assistant, scope, placement, depth, userName, conversationId)
-        }
-        lastRenderedHolder.value = syncResult
-        return StRegexRenderResult(text = syncResult, isComputing = false)
-    }
-
-    // 快速通道 2：<= 50KB 但包含 <tts>/<pic> 等需 WebView MessageFormatter 处理的标签 →
-    // 首帧先同步执行纯 Kotlin 正则（isComputing = false，立刻呈现排版界面），后台异步追加 MessageFormatter 钩子结果
+    if (cached != null) return StRegexRenderResult(cached, false)
     val initialPreview = remember(cacheKey, text) {
-        StRegexTextCache.get(cacheKey, text)?.let {
-            lastRenderedHolder.value = it
-            StRegexRenderResult(text = it, isComputing = false)
-        } ?: lastRenderedHolder.value?.let { prev ->
-            StRegexRenderResult(text = prev, isComputing = false)
-        } ?: if (text.length <= 50_000) {
+        if (text.length <= 50_000) {
             val fastKotlin = computePureKotlinRegexedText(
                 rawInputText = text,
                 scripts = scripts,
@@ -796,7 +721,6 @@ internal fun rememberStRegexedTextWithStatus(
                 userName = userName,
                 conversationId = conversationId,
             )
-            lastRenderedHolder.value = fastKotlin
             StRegexRenderResult(text = fastKotlin, isComputing = false)
         } else {
             StRegexRenderResult(
@@ -805,33 +729,30 @@ internal fun rememberStRegexedTextWithStatus(
             )
         }
     }
-    val asyncResult by produceState(
-        initialValue = initialPreview,
-        cacheKey,
-        text,
-    ) {
-        val hit = StRegexTextCache.get(cacheKey, text)
-        value = if (hit != null) {
-            lastRenderedHolder.value = hit
-            StRegexRenderResult(text = hit, isComputing = false)
-        } else {
-            val computed = withContext(Dispatchers.Default) {
-                computeStRegexedTextAsync(
-                    text = text,
-                    scripts = scripts,
-                    assistant = assistant,
-                    scope = scope,
-                    placement = placement,
-                    depth = depth,
-                    userName = userName,
-                    conversationId = conversationId,
-                )
-            }
-            lastRenderedHolder.value = computed
-            StRegexRenderResult(text = computed, isComputing = false)
-        }
+    if (!hasFormatterHooks && !initialPreview.isComputing) {
+        if (!isStreaming) StRegexTextCache.put(cacheKey, text, initialPreview.text)
+        return initialPreview
     }
-    return asyncResult
+    val result = remember(cacheKey, text, isStreaming) { mutableStateOf(initialPreview) }
+    LaunchedEffect(cacheKey, text, isStreaming) {
+        val request = schedule.begin(isStreaming)
+        if (hasFormatterHooks) {
+            delay(schedule.waitMs(android.os.SystemClock.elapsedRealtime(), isStreaming))
+            if (isStreaming) schedule.started(android.os.SystemClock.elapsedRealtime())
+        }
+        val computed = withContext(Dispatchers.Default) {
+            computeStRegexedTextAsync(text, scripts, assistant, scope, placement, depth, userName, conversationId)
+        }
+        ensureActive()
+        if (!schedule.isCurrent(request) || cacheKey.formatterRevision != TavernRuntimeManager.messageFormatterVersion ||
+            cacheKey.varVersion != TavernVariableStore.mutationVersion
+        ) {
+            return@LaunchedEffect
+        }
+        if (!isStreaming) StRegexTextCache.put(cacheKey, text, computed)
+        result.value = StRegexRenderResult(computed, false)
+    }
+    return result.value
 }
 
 @Composable
@@ -844,6 +765,7 @@ internal fun rememberStRegexedText(
     depth: Int? = null,
     userName: String? = null,
     conversationId: String? = null,
+    isStreaming: Boolean = false,
 ): String = rememberStRegexedTextWithStatus(
     text = text,
     scripts = scripts,
@@ -853,4 +775,5 @@ internal fun rememberStRegexedText(
     depth = depth,
     userName = userName,
     conversationId = conversationId,
+    isStreaming = isStreaming,
 ).text
