@@ -16,6 +16,10 @@ data class MediaGenerationTask(
     val updatedAtEpochSeconds: Long? = null,
     val usage: MediaGenerationUsage? = null,
     val metadata: JsonObject = JsonObject(emptyMap()),
+    /** 同步接口的本地 UUID 不能用于查询。异步接口即使在提交时就返回终态也有服务端 ID。 */
+    val hasRemoteId: Boolean = true,
+    /** 一次提交明确返回多个独立任务时，id 用于整体恢复，原始 ID 按提交顺序保留。 */
+    val batchTaskIds: List<String> = emptyList(),
 ) {
     val isTerminal: Boolean
         get() = status in TERMINAL_STATUSES
@@ -54,6 +58,8 @@ data class MediaGenerationOutput(
     val resolution: String? = null,
     val aspectRatio: String? = null,
     val lastFrameUrl: String? = null,
+    /** 多个独立任务合并时的稳定序号。单任务仍按 outputs 的位置登记。 */
+    val batchOutputIndex: Int? = null,
 )
 
 @Serializable

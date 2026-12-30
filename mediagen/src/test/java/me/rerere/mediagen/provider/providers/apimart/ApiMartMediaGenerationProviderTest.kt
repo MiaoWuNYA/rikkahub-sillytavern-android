@@ -1,7 +1,11 @@
 package me.rerere.mediagen.provider.providers.apimart
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
@@ -22,6 +26,10 @@ import me.rerere.mediagen.provider.providers.jsonResponse
 import me.rerere.mediagen.provider.providers.mediaGenerationJson
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.ResponseBody.Companion.asResponseBody
+import okio.Buffer
+import okio.ForwardingSource
+import okio.buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -193,6 +201,85 @@ class ApiMartMediaGenerationProviderTest {
         assertEquals(MediaGenerationStatus.FAILED, failed.status)
         assertEquals("422", failed.error?.code)
         assertEquals("内容安全审核未通过", failed.error?.message)
+    }
+
+    @Test
+    fun multipleExplicitIdsSurviveReloadAndReturnEveryTaskInSubmissionOrder() = runBlocking {
+        val requests = mutableListOf<Request>()
+        var round = 0
+        val http = fakeClient(requests) { request ->
+            val json = when (request.url.encodedPath) {
+                "/v1/images/generations" -> """{"data":[{"task_id":"a"},{"task_id":"b"},{"task_id":"a"}]}"""
+                "/v1/tasks/a" -> when (++round) {
+                    1 -> """{"data":{"id":"a","status":"processing"}}"""
+                    2 -> """{"data":{"id":"a","status":"failed","error":{"message":"failed a"}}}"""
+                    else -> """{"data":{"id":"a","status":"completed","result":{"images":[{"url":["a1.png","a2.png"]}]}}}"""
+                }
+                "/v1/tasks/b" -> """{"data":{"id":"b","status":"completed","result":{"images":[{"url":"b.png"}]}}}"""
+                else -> error("Unexpected request $request")
+            }
+            jsonResponse(request, json)
+        }
+        val submitted = MediaGenerationManager(http).create(setting, imageModel, MediaGenerationRequest(prompt = "cat"))
+            .getOrThrow()
+        assertEquals(listOf("a", "b"), submitted.batchTaskIds)
+        val restored = MediaGenerationManager(http)
+        val running = restored.query(setting, imageModel, submitted.id).getOrThrow()
+        assertFalse(running.isTerminal)
+        assertEquals("b.png", running.outputs.single().url)
+        val partial = restored.query(setting, imageModel, submitted.id).getOrThrow()
+        assertEquals(MediaGenerationStatus.FAILED, partial.status)
+        assertEquals("failed a", partial.error?.message)
+        assertEquals(running.outputs, partial.outputs)
+        val complete = restored.query(setting, imageModel, submitted.id).getOrThrow()
+        assertEquals(MediaGenerationStatus.SUCCEEDED, complete.status)
+        assertEquals(listOf("a1.png", "a2.png", "b.png"), complete.outputs.map { it.url })
+        assertEquals(running.outputs.single().batchOutputIndex, complete.outputs.last().batchOutputIndex)
+        assertEquals(1, requests.count { it.method == "POST" })
+        assertEquals(6, requests.count { it.method == "GET" })
+    }
+
+    @Test
+    fun singleIdInObjectOrRepeatedInArrayStillUsesPlainId() {
+        for (data in listOf("""{"task_id":"single"}""", """[{}, {"task_id":"single"}, {"task_id":"single"}]""")) {
+            val task = ApiMartMediaGenerationProvider.parseSubmission(parse("""{"data":$data}"""), imageModel)
+            assertEquals("single", task.id)
+            assertTrue(task.batchTaskIds.isEmpty())
+        }
+    }
+
+    @Test
+    fun cancellationAtEndOfResponseStillCommitsIdBeforeReturningToCaller() = runBlocking {
+        val requests = mutableListOf<Request>()
+        lateinit var submission: Job
+        val manager = MediaGenerationManager(fakeClient(requests) { request ->
+            if (request.method == "POST") {
+                val body = Buffer().writeUtf8("""{"data":[{"status":"submitted","task_id":"paid"}]}""")
+                val source = object : ForwardingSource(body) {
+                    override fun close() {
+                        super.close()
+                        submission.cancel()
+                    }
+                }
+                jsonResponse(request, "").newBuilder().body(source.buffer().asResponseBody()).build()
+            } else {
+                jsonResponse(request, """{"data":{"id":"paid","status":"completed"}}""")
+            }
+        })
+        var persisted: String? = null
+        submission = launch(start = CoroutineStart.LAZY) {
+            manager.create(setting, imageModel, MediaGenerationRequest(prompt = "cat")) { task ->
+                yield() // 模拟挂起写库；父任务已经取消。
+                assertTrue(task.hasRemoteId)
+                persisted = task.id
+            }
+        }
+        submission.join()
+        assertTrue(submission.isCancelled)
+        assertEquals("paid", persisted)
+        manager.query(setting, imageModel, checkNotNull(persisted)).getOrThrow()
+        assertEquals(listOf("POST", "GET"), requests.map { it.method })
+        assertEquals("/v1/tasks/paid", requests.last().url.encodedPath)
     }
 
     @Test

@@ -83,6 +83,7 @@ class NovelAIMediaGenerationProvider(
 
         MediaGenerationTask(
             id = Uuid.random().toString(),
+            hasRemoteId = false,
             provider = id,
             model = model.modelId,
             status = MediaGenerationStatus.SUCCEEDED,

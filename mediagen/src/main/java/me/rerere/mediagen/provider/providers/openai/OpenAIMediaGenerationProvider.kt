@@ -106,6 +106,7 @@ class OpenAIMediaGenerationProvider(
         return MediaGenerationTask(
             // 同步接口没有服务端任务 ID
             id = Uuid.random().toString(),
+            hasRemoteId = false,
             provider = id,
             model = fallbackModel,
             status = MediaGenerationStatus.SUCCEEDED,

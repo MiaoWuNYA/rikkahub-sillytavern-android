@@ -1,8 +1,11 @@
 package me.rerere.mediagen.provider.providers.apimart
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import me.rerere.mediagen.model.MediaGenerationError
 import me.rerere.mediagen.model.MediaGenerationModel
@@ -20,6 +23,7 @@ import me.rerere.mediagen.provider.providers.long
 import me.rerere.mediagen.provider.providers.obj
 import me.rerere.mediagen.provider.providers.string
 import me.rerere.mediagen.provider.providers.urlFileExtension
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -50,26 +54,99 @@ class ApiMartMediaGenerationProvider(
         model: MediaGenerationModel,
         taskId: String,
     ): Result<MediaGenerationTask> = runCatching {
-        val httpRequest = setting.request("/tasks/$taskId").get().build()
-        parseTask(client.executeJson(httpRequest, id), model.modelId)
+        suspend fun queryOne(remoteId: String): MediaGenerationTask {
+            val url = setting.baseUrl.toHttpUrl().newBuilder().addPathSegment("tasks").addPathSegment(remoteId).build()
+            val request = bearerRequest(url.toString(), setting.apiKey).get().build()
+            return parseTask(client.executeJson(request, id), model.modelId)
+        }
+        if (!taskId.startsWith(BATCH_PREFIX)) return@runCatching queryOne(taskId)
+
+        val ids = Json.decodeFromString<List<String>>(taskId.removePrefix(BATCH_PREFIX))
+        require(ids.isNotEmpty() && ids.all(String::isNotBlank))
+        val tasks = ids.map { remoteId ->
+            try {
+                Result.success(queryOne(remoteId))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure<MediaGenerationTask>(e)
+            }
+        }
+        mergeTasks(taskId, ids, model, tasks)
     }
 
     internal companion object {
         const val PROVIDER_ID = "apimart"
+        private const val BATCH_PREFIX = "apimart:batch:v1:"
 
         // 提交响应的 data 是数组，每项带 task_id 和 submitted 状态
         fun parseSubmission(root: JsonObject, model: MediaGenerationModel): MediaGenerationTask {
-            val item = when (val data = root["data"]) {
-                is JsonArray -> data.firstOrNull() as? JsonObject
-                is JsonObject -> data
-                else -> null
-            } ?: error("APIMart response does not contain data")
-            return MediaGenerationTask(
-                id = item.string("task_id") ?: error("APIMart response does not contain task_id"),
+            val items = when (val data = root["data"]) {
+                is JsonArray -> data.filterIsInstance<JsonObject>()
+                is JsonObject -> listOf(data)
+                else -> error("APIMart response does not contain data")
+            }
+            val submissions = items.mapNotNull { item ->
+                val taskId = (item["task_id"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+                taskId?.let { it to item }
+            }.distinctBy { it.first }
+            val ids = submissions.map { it.first }
+            require(ids.isNotEmpty()) { "APIMart response does not contain task_id" }
+            // n 也可能只是单个任务里的图片数。仅在实际返回多个 ID 时生成本地查询凭据。
+            if (ids.size > 1) return MediaGenerationTask(
+                id = BATCH_PREFIX + Json.encodeToString(ids),
+                batchTaskIds = ids,
                 provider = PROVIDER_ID,
                 model = model.modelId,
-                status = mapStatus(item.string("status")),
+                status = MediaGenerationStatus.QUEUED,
+                metadata = root,
+            )
+            val item = submissions.single().second
+            return MediaGenerationTask(
+                id = ids.single(),
+                provider = PROVIDER_ID,
+                model = model.modelId,
+                status = mapStatus((item["status"] as? JsonPrimitive)?.contentOrNull),
                 metadata = item,
+            )
+        }
+
+        private fun mergeTasks(
+            id: String,
+            ids: List<String>,
+            model: MediaGenerationModel,
+            results: List<Result<MediaGenerationTask>>,
+        ): MediaGenerationTask {
+            val tasks = results.mapNotNull { it.getOrNull() }
+            val running = tasks.any { !it.isTerminal }
+            val outputs = results.flatMapIndexed { taskIndex, result ->
+                val task = result.getOrNull()
+                if (task?.status != MediaGenerationStatus.SUCCEEDED) return@flatMapIndexed emptyList()
+                // 预留低 16 位给任务内的图片序号。即使另一个任务重查后才拿到结果，文件也不会串位。
+                task.outputs.mapIndexed { index, output ->
+                    require(taskIndex <= 0x7fff && index <= 0xffff)
+                    output.copy(batchOutputIndex = (taskIndex shl 16) + index)
+                }
+            }
+            val queryError = results.firstNotNullOfOrNull { it.exceptionOrNull() }
+            if (!running && outputs.isEmpty() && queryError != null) throw queryError
+            val failed = tasks.firstOrNull { it.status != MediaGenerationStatus.SUCCEEDED || it.outputs.isEmpty() }
+            val status = when {
+                running -> MediaGenerationStatus.RUNNING
+                failed != null || queryError != null -> MediaGenerationStatus.FAILED
+                else -> MediaGenerationStatus.SUCCEEDED
+            }
+            return MediaGenerationTask(
+                id = id,
+                batchTaskIds = ids,
+                provider = PROVIDER_ID,
+                model = model.modelId,
+                status = status,
+                outputs = outputs,
+                error = if (status == MediaGenerationStatus.FAILED) {
+                    failed?.error ?: MediaGenerationError(message = queryError?.message ?: "APIMart task returned no output")
+                } else null,
+                metadata = buildJsonObject { put("data", JsonArray(tasks.map { it.metadata })) },
             )
         }
 

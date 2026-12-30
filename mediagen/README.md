@@ -142,7 +142,9 @@ APIMart 的图像也是提交任务再轮询，和视频走同一套流程。请
 
 ### APIMart
 
-- `POST {baseUrl}/images/generations`（JSON，异步）提交，响应的 `data[0].task_id` 是任务 ID；图像和视频共用
+- `POST {baseUrl}/images/generations`（JSON，异步）提交，单任务响应沿用 `data[0].task_id`。如果响应中明确给出多个
+  不同的 `task_id`，适配器将其按顺序保存在 `batchTaskIds`，用 `task.id` 恢复整批查询，不按 `n` 推断任务数。
+  批次仍在运行或部分失败时，`outputs` 也可能已有完成的结果。图像和视频共用
   `GET {baseUrl}/tasks/{id}` 轮询。状态 `submitted` / `pending` / `processing` / `completed` / `failed` / `cancelled`
   分别对应排队、排队、运行、成功、失败、取消；
 - 参考图放在 `image_urls`（字符串数组，最多 16 张），本地文件会编码成 data URI；
