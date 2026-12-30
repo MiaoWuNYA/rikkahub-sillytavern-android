@@ -93,4 +93,116 @@ class MixedContentSplitterTest {
         val end = findBalancedTagEnd(text, 0, "div")
         assertEquals("<div><div>x</div></div>", text.substring(0, end))
     }
+
+    @Test
+    fun voidTagBeforeFencedPanel_doesNotCrashOrSwallowProse() {
+        val fence = "```"
+        val panel = "<div class=\"status-card\"><style>.x{color:#fff}</style><h3>状态栏</h3></div>"
+        val text = "正文第一行。<br>\n正文第二行。<hr>\n<img src=\"https://example.com/a.png\">\n\n" +
+            fence + "html\n" + panel + "\n" + fence + "\n\n尾巴。"
+
+        val pieces = splitMixedMessagePieces(text)
+        assertEquals(3, pieces.size)
+        val body = pieces[0] as MixedContentPiece.MarkdownBody
+        assertTrue(body.text.contains("正文第一行"))
+        assertTrue(body.text.contains("正文第二行"))
+        val html = pieces[1] as MixedContentPiece.HtmlPanel
+        assertEquals(panel, html.html)
+        assertEquals("状态栏", html.panelTitle)
+        assertEquals("尾巴。", (pieces[2] as MixedContentPiece.MarkdownBody).text)
+        assertEquals(listOf(0, 1, 2), pieces.map { it.subIndex })
+    }
+
+    @Test
+    fun unclosedTagBeforeFencedPanel_doesNotOverlapOrCrash() {
+        val fence = "```"
+        val panel = "<div class=\"p\"><style>.p{color:#fff}</style><div>面板</div></div>"
+        val text = "<p>这是一段没有闭合标签的正文。\n\n" + fence + "html\n" + panel + "\n" + fence
+
+        val pieces = splitMixedMessagePieces(text)
+        assertEquals(2, pieces.size)
+        assertEquals("<p>这是一段没有闭合标签的正文。", (pieces[0] as MixedContentPiece.MarkdownBody).text)
+        assertEquals(panel, (pieces[1] as MixedContentPiece.HtmlPanel).html)
+    }
+
+    @Test
+    fun strayClosingTagBeforeFencedPanel_doesNotBorrowLaterTagName() {
+        val fence = "```"
+        val panel = "<div class=\"p\"><style>.p{color:#fff}</style><div>面板</div></div>"
+        val text = "  </think>\n正文内容。\n\n" + fence + "html\n" + panel + "\n" + fence
+
+        val pieces = splitMixedMessagePieces(text)
+        assertEquals(2, pieces.size)
+        assertTrue((pieces[0] as MixedContentPiece.MarkdownBody).text.contains("正文内容"))
+        assertEquals(panel, (pieces[1] as MixedContentPiece.HtmlPanel).html)
+    }
+
+    @Test
+    fun outerTagWrappingFencedPanel_doesNotProduceOverlappingSpans() {
+        val fence = "```"
+        val panel = "<div class=\"p\"><style>.p{color:#fff}</style><div>面板</div></div>"
+        val text = "<details>\n<summary>折叠</summary>\n\n" +
+            fence + "html\n" + panel + "\n" + fence + "\n\n</details>"
+
+        val pieces = splitMixedMessagePieces(text)
+        assertTrue(pieces.any { it is MixedContentPiece.HtmlPanel && it.html == panel })
+        assertEquals(pieces.indices.toList(), pieces.map { it.subIndex })
+    }
+
+    @Test
+    fun voidTagBeforeBareHtmlPanel_keepsProseSeparateFromPanel() {
+        val panel = "<div class=\"status-card\"><style>.x{color:#fff}</style><h3>状态栏</h3></div>"
+        val text = "第一行<br>第二行\n\n" + panel + "\n\n结尾。"
+
+        val pieces = splitMixedMessagePieces(text)
+        assertEquals(3, pieces.size)
+        assertEquals("第一行<br>第二行", (pieces[0] as MixedContentPiece.MarkdownBody).text)
+        assertEquals(panel, (pieces[1] as MixedContentPiece.HtmlPanel).html)
+        assertEquals("结尾。", (pieces[2] as MixedContentPiece.MarkdownBody).text)
+    }
+
+    @Test
+    fun balancedTagEnd_doesNotMatchPrefixSimilarCloseTagAndHandlesSelfClosing() {
+        assertEquals(-1, findBalancedTagEnd("<p>hello</pre>", 0, "p"))
+        assertEquals(6, findBalancedTagEnd("<div/>tail", 0, "div"))
+        assertEquals(18, findBalancedTagEnd("<div><div/>x</div>tail", 0, "div"))
+    }
+
+    @Test
+    fun customTagWrappingNonHtmlFence_staysSinglePanel() {
+        val fence = "```"
+        val statusBlock = "<normal_status>\n" + fence + "yaml\n时间: 23:00\n" + fence + "\n</normal_status>"
+        val text = "开场白。\n\n" + statusBlock + "\n\n后续正文。"
+
+        val pieces = splitMixedMessagePieces(text)
+        assertEquals(3, pieces.size)
+        assertEquals("开场白。", (pieces[0] as MixedContentPiece.MarkdownBody).text)
+        assertEquals(statusBlock, (pieces[1] as MixedContentPiece.HtmlPanel).html)
+        assertEquals("后续正文。", (pieces[2] as MixedContentPiece.MarkdownBody).text)
+    }
+
+    @Test
+    fun bareDoctypeDocumentBetweenProse_isSplitCleanly() {
+        val doc = "<!DOCTYPE html>\n<html><head><style>.a{color:#fff}</style></head><body><div>hi</div></body></html>"
+        val text = "前言。\n\n" + doc + "\n\n后记。"
+
+        val pieces = splitMixedMessagePieces(text)
+        assertEquals(3, pieces.size)
+        assertEquals("前言。", (pieces[0] as MixedContentPiece.MarkdownBody).text)
+        assertEquals(doc, (pieces[1] as MixedContentPiece.HtmlPanel).html)
+        assertEquals("后记。", (pieces[2] as MixedContentPiece.MarkdownBody).text)
+    }
+
+    @Test
+    fun unclosedTagBeforeCodeFence_doesNotSwallowCodeBlockAsPanel() {
+        val fence = "```"
+        val panel = "<div class=\"card\"><style>.a{color:#fff}</style><div>面板</div></div>"
+        val text = "<p>示例说明：\n\n" + fence + "kotlin\nval x = 1\n" + fence + "\n\n" + panel
+
+        val pieces = splitMixedMessagePieces(text)
+        assertEquals(2, pieces.size)
+        val body = pieces[0] as MixedContentPiece.MarkdownBody
+        assertTrue(body.text.contains("val x = 1"))
+        assertEquals(panel, (pieces[1] as MixedContentPiece.HtmlPanel).html)
+    }
 }

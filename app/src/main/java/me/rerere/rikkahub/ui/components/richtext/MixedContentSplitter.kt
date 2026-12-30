@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.components.richtext
 
+import java.util.Locale
+
 /**
  * 混排消息的一段：[MarkdownBody] 正文走原生渲染，[HtmlPanel] 交给 WebView。
  */
@@ -119,19 +121,28 @@ private val TAG_AT = Regex(
     """<(?:!doctype\s+html|html|head|body|style|script|div|section|main|article|details|form|fieldset|table|center|font|iframe|video|audio|canvas|svg|picture|figure|aside|header|footer|h[1-6]|p|ul|ol|dl|blockquote|pre|hr|br|img|link|title|meta)\b""",
     RegexOption.IGNORE_CASE,
 )
-private val CUSTOM_TAG_LINE_AT = Regex("""(?m)^[ \t]*</?[a-zA-Z][a-zA-Z0-9_-]*(?:[ \t][^<>\n]*)?/?>""")
-private val TAG_NAME_OF = Regex("""<([a-zA-Z][a-zA-Z0-9_-]*)""")
+private val CUSTOM_TAG_LINE_AT = Regex("""(?m)^[ \t]*(<[a-zA-Z][a-zA-Z0-9_-]*(?:[ \t][^<>\n]*)?/?>)""")
+private val TAG_NAME_OF = Regex("""<([a-zA-Z][a-zA-Z0-9_-]*)(?=[\s/>])""")
+private val DOCTYPE_AT = Regex("""<!doctype\s+html\b[^>]*>""", RegexOption.IGNORE_CASE)
+private val VOID_HTML_TAGS = setOf(
+    "area", "base", "br", "col", "embed", "hr", "img",
+    "input", "link", "meta", "param", "source", "track", "wbr",
+)
 
 private class PanelSpan(val start: Int, val end: Int, val html: String)
 
 /** 从 [tagStart] 处的同名标签找配对闭合位置（不含），支持同名嵌套；找不到返回 -1。 */
 internal fun findBalancedTagEnd(text: String, tagStart: Int, tagName: String): Int {
-    val openRe = Regex("""<$tagName(?:\s[^>]*)?>""", RegexOption.IGNORE_CASE)
-    val closeRe = Regex("""</$tagName\s*[^>]*>""", RegexOption.IGNORE_CASE)
+    val escaped = Regex.escape(tagName)
+    val openRe = Regex("""<$escaped(?:\s[^>]*)?/?>""", RegexOption.IGNORE_CASE)
+    val closeRe = Regex("""</$escaped(?:\s[^>]*)?>""", RegexOption.IGNORE_CASE)
     var depth = 0
     var cursor = tagStart
     while (cursor < text.length) {
         val nextOpen = openRe.find(text, cursor)
+        if (depth == 0 && nextOpen != null && nextOpen.range.first == tagStart && nextOpen.value.endsWith("/>")) {
+            return nextOpen.range.last + 1
+        }
         val nextClose = closeRe.find(text, cursor) ?: return -1
         if (nextOpen != null && nextOpen.range.first < nextClose.range.first) {
             if (!nextOpen.value.endsWith("/>")) depth++
@@ -163,16 +174,33 @@ private fun findPanelSpans(text: String): List<PanelSpan> {
         if (shouldSplitAsPanel(inner)) spans += PanelSpan(fence.range.first, fence.range.last + 1, inner)
         else codeRanges += fence.range
     }
-    val starts = (TAG_AT.findAll(text).map { it.range.first }.toList() +
-        CUSTOM_TAG_LINE_AT.findAll(text).map { it.range.first }.toList())
+    val starts = (
+        TAG_AT.findAll(text).map { it.range.first }.toList() +
+            CUSTOM_TAG_LINE_AT.findAll(text).mapNotNull { it.groups[1]?.range?.first }.toList()
+        )
         .distinct()
         .sorted()
     starts.forEach { start ->
         if (codeRanges.any { start in it }) return@forEach
         if (spans.any { start in it.start until it.end }) return@forEach
-        val name = TAG_NAME_OF.find(text, start)?.groupValues?.getOrNull(1) ?: return@forEach
-        val end = findBalancedTagEnd(text, start, name).let { if (it < 0) text.length else it }
+        // 未闭合标签回退不得越过后续已识别的围栏区间，避免吞并正文或产生重叠区间
+        val nextFenceStart = minOf(
+            spans.asSequence().filter { it.start > start }.minOfOrNull { it.start } ?: text.length,
+            codeRanges.asSequence().filter { it.first > start }.minOfOrNull { it.first } ?: text.length,
+        )
+        val end = if (DOCTYPE_AT.matchAt(text, start) != null) {
+            findBalancedTagEnd(text, start, "html").let { if (it < 0) nextFenceStart else it }
+        } else {
+            val name = TAG_NAME_OF.matchAt(text, start)?.groupValues?.getOrNull(1) ?: return@forEach
+            if (name.lowercase(Locale.ROOT) in VOID_HTML_TAGS) {
+                val closeBracket = text.indexOf('>', start)
+                if (closeBracket < 0) return@forEach else closeBracket + 1
+            } else {
+                findBalancedTagEnd(text, start, name).let { if (it < 0) nextFenceStart else it }
+            }
+        }
         if (end <= start) return@forEach
+        if (spans.any { start < it.end && end > it.start }) return@forEach
         val html = text.substring(start, end)
         if (!shouldSplitAsPanel(html)) return@forEach
         spans += PanelSpan(start, end, html)
@@ -208,8 +236,11 @@ fun splitMixedMessagePieces(text: String): List<MixedContentPiece> {
     var cursor = 0
     var panelIndex = 0
     for (span in spans) {
-        val prose = normalized.substring(cursor, span.start).trimCardEdges()
-        if (prose.isNotEmpty()) pieces += MixedContentPiece.MarkdownBody(prose, pieces.size)
+        if (span.start < cursor || span.end <= span.start || span.end > normalized.length) continue
+        if (span.start > cursor) {
+            val prose = normalized.substring(cursor, span.start).trimCardEdges()
+            if (prose.isNotEmpty()) pieces += MixedContentPiece.MarkdownBody(prose, pieces.size)
+        }
         pieces += MixedContentPiece.HtmlPanel(
             html = span.html,
             panelTitle = extractPanelDisplayName(span.html, panelIndex++),
