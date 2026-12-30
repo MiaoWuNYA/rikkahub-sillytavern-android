@@ -114,7 +114,6 @@ fun shouldSplitAsPanel(text: String): Boolean =
     looksLikeCardMarkup(text) || shouldRenderAsHtmlPanel(text)
 
 private val FENCED_HTML_DOC = Regex("""```(?:html|htm)?\s*\n([\s\S]*?)```""", RegexOption.IGNORE_CASE)
-private val FENCE_BLOCK = Regex("```[\\s\\S]*?```")
 private val TAG_AT = Regex(
     """<(?:!doctype\s+html|html|head|body|style|script|div|section|main|article|details|form|fieldset|table|center|font|iframe|video|audio|canvas|svg|picture|figure|aside|header|footer|h[1-6]|p|ul|ol|dl|blockquote|pre|hr|br|img|link|title|meta)\b""",
     RegexOption.IGNORE_CASE,
@@ -145,36 +144,37 @@ internal fun findBalancedTagEnd(text: String, tagStart: Int, tagName: String): I
     return -1
 }
 
-/** 围栏块去掉标记与语言行后的内容。 */
-private fun fenceContent(block: String): String {
-    val body = block.removePrefix("```")
-    val newline = body.indexOf('\n')
-    if (newline < 0) return ""
-    return body.substring(newline + 1).removeSuffix("```").trimCardEdges()
-}
-
 private fun findPanelSpans(text: String): List<PanelSpan> {
     val spans = mutableListOf<PanelSpan>()
-    val codeRanges = mutableListOf<IntRange>()
-    FENCE_BLOCK.findAll(text).forEach { fence ->
-        val inner = fenceContent(fence.value)
-        if (inner.isEmpty()) return@forEach
-        // 卡片式围栏取围栏内部当面板，代码围栏整体跳过（里面的标签是代码）
-        if (shouldSplitAsPanel(inner)) spans += PanelSpan(fence.range.first, fence.range.last + 1, inner)
-        else codeRanges += fence.range
+    val fences = scanCardFences(text) ?: return emptyList()
+    fences.forEach { fence ->
+        val inner = fence.html ?: return@forEach
+        if (shouldSplitAsPanel(inner) && hasClosedCardMarkup(inner)) {
+            spans += PanelSpan(fence.range.first, fence.range.last + 1, inner)
+        }
+    }
+    // 未闭合的外层文档/容器内可能已有完整脚本，不能把这些子节点单独提取执行。
+    val outside = outsideCardFences(text, fences)
+    if ('<' !in outside) return spans
+    // 正文中的 <ooc>、a<b 等会被 HTML 解析器当成残缺标签。停止提取裸标签，
+    // 但保留已经独立校验过的围栏；未闭合的脚本等原始文本区域仍不能拆出子卡。
+    val markup = CardMarkup(outside)
+    if (!markup.isClosed()) {
+        return if (spans.isEmpty() || markup.blocksNestedFences()) emptyList() else spans
     }
     val starts = (TAG_AT.findAll(text).map { it.range.first }.toList() +
         CUSTOM_TAG_LINE_AT.findAll(text).map { it.range.first }.toList())
         .distinct()
         .sorted()
     starts.forEach { start ->
-        if (codeRanges.any { start in it }) return@forEach
+        if (fences.any { start in it.range }) return@forEach
         if (spans.any { start in it.start until it.end }) return@forEach
         val name = TAG_NAME_OF.find(text, start)?.groupValues?.getOrNull(1) ?: return@forEach
-        val end = findBalancedTagEnd(text, start, name).let { if (it < 0) text.length else it }
+        val end = findBalancedTagEnd(text, start, name)
         if (end <= start) return@forEach
+        if (spans.any { it.start in start until end }) return@forEach
         val html = text.substring(start, end)
-        if (!shouldSplitAsPanel(html)) return@forEach
+        if (!shouldSplitAsPanel(html) || !hasClosedCardMarkup(html)) return@forEach
         spans += PanelSpan(start, end, html)
     }
     return spans.sortedBy { it.start }
@@ -190,14 +190,6 @@ private fun findPanelSpans(text: String): List<PanelSpan> {
 fun splitMixedMessagePieces(text: String): List<MixedContentPiece> {
     val normalized = normalizeNewlines(text)
     if (normalized.isBlank()) return emptyList()
-
-    // 围栏整篇文档（first_mes 的标准形态）：围栏前是散文，围栏内是文档
-    findFencedHtmlDocument(normalized)?.let { (prose, doc) ->
-        val pieces = mutableListOf<MixedContentPiece>()
-        if (prose.isNotBlank()) pieces += MixedContentPiece.MarkdownBody(prose, 0)
-        pieces += MixedContentPiece.HtmlPanel(doc, extractPanelDisplayName(doc, 0), pieces.size)
-        return pieces
-    }
 
     val spans = findPanelSpans(normalized)
     if (spans.isEmpty()) {

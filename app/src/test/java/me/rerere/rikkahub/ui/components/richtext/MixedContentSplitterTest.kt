@@ -7,6 +7,17 @@ import org.junit.Test
 
 class MixedContentSplitterTest {
     @Test
+    fun proseMarkupDoesNotDiscardIndependentFencedPanels() {
+        val html = "<div class='card'><button>继续</button></div>"
+        for (prose in listOf("<ooc>旁白", "条件 a<b")) {
+            val pieces = splitMixedMessagePieces("$prose\n```html\n$html\n```\n$prose\n~~~html\n$html\n~~~\n$prose")
+            assertEquals(listOf(0, 1, 2, 3, 4), pieces.map { it.subIndex })
+            assertEquals(listOf(html, html), pieces.filterIsInstance<MixedContentPiece.HtmlPanel>().map { it.html })
+            assertEquals(List(3) { prose }, pieces.filterIsInstance<MixedContentPiece.MarkdownBody>().map { it.text })
+        }
+    }
+
+    @Test
     fun plainMarkdown_isSingleBodyPiece() {
         val pieces = splitMixedMessagePieces("这是一段普通文字。\n\n- 列表项一\n- 列表项二")
         assertEquals(1, pieces.size)

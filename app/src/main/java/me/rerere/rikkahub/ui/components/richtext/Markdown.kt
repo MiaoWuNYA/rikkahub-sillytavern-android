@@ -71,6 +71,8 @@ import me.rerere.rikkahub.ui.context.LocalWorkspaceId
 import me.rerere.rikkahub.ui.modifier.onClick
 import me.rerere.rikkahub.ui.theme.JetbrainsMono
 import me.rerere.rikkahub.ui.theme.LocalDarkMode
+import me.rerere.rikkahub.ui.theme.LocalMaterialMode
+import me.rerere.rikkahub.ui.theme.isGlass
 import me.rerere.ui.markdown.Markdown
 import me.rerere.ui.markdown.MarkdownBlock
 import me.rerere.ui.markdown.MarkdownComponents
@@ -266,24 +268,23 @@ fun MarkdownBlock(
     style: TextStyle = LocalTextStyle.current,
     onClickCitation: (String) -> Unit = {},
     // 生成中禁用卡片渲染：半截 HTML 交给 WebView 会渲染出残缺网页
-    isStreaming: Boolean = false,
+    isStreaming: Boolean = LocalMessageRenderPolicy.current.isStreaming,
     // 原生模式（纯文本界面）：不建 WebView，卡片源码按 Markdown 显示
-    renderCards: Boolean = true,
+    renderCards: Boolean = LocalMessageRenderPolicy.current.renderCards,
     // 面板所属消息 id：runtime 靠它定位楼层变量
     messageKey: String = "",
+    textBlockIndex: Int = 0,
 ) {
-    val settings = LocalSettings.current.displaySetting
-
-    // 截断的未闭合围栏先补闭合（流式渲染除外，流式中未闭合是常态）
-    val display = if (isStreaming) content else content.closeUnclosedFence()
-    // 转义过的卡片（&lt;html&gt;…）先解一层，否则标签判据全失效、整条按源码显示
-    val cardText = if (isStreaming) display else decodeEscapedCardHtml(display)
-    // 原生模式走解码后的文本，卡片源码才不会显示成 &lt;div&gt;
-    val plainSource = if (renderCards) display else cardText
+    val policy = MessageRenderPolicy(isStreaming, renderCards)
+    // 仅在 preProcessMarkdown 排版时允许补围栏，卡片识别必须看到原始结束符。
+    val cardText = remember(content, isStreaming) {
+        if (isStreaming) content else decodeEscapedCardHtml(content)
+    }
+    val plainSource = if (renderCards) content else cardText
 
     // 酒馆角色卡等 HTML 富文本：正文与面板交替分段，正文走原生 Markdown，面板交给 WebView
-    val pieces = if (isStreaming || !renderCards) emptyList() else splitMixedMessagePieces(cardText)
-    val hasCard = pieces.any { it is MixedContentPiece.HtmlPanel }
+    val pieces = remember(cardText, policy) { policy.splitCards(cardText) }
+    val hasCard = remember(pieces) { pieces.any { it is MixedContentPiece.HtmlPanel } }
     if (hasCard) {
         Column(modifier) {
             pieces.forEach { piece ->
@@ -292,13 +293,14 @@ fun MarkdownBlock(
                         is MixedContentPiece.HtmlPanel -> HtmlWebViewBlock(
                             html = piece.html,
                             panelTitleOverride = piece.panelTitle,
-                            messageKey = if (piece.subIndex == 0) messageKey else messageKey + "#" + piece.subIndex,
+                            messageKey = messageKey,
                         )
 
-                        is MixedContentPiece.MarkdownBody -> MarkdownBlock(
-                            content = piece.text,
+                        is MixedContentPiece.MarkdownBody -> MarkdownBodyContent(
+                            plainSource = piece.text,
+                            style = style,
                             onClickCitation = onClickCitation,
-                            isStreaming = isStreaming,
+                            policy = policy,
                         )
                     }
                 }
@@ -306,35 +308,50 @@ fun MarkdownBlock(
         }
         return
     }
+    MarkdownBodyContent(plainSource, style, onClickCitation, policy, modifier)
+}
 
+// 已分段的正文不再进入卡片识别，保留原消息对 Mermaid 和代码预览的设置。
+@Composable
+private fun MarkdownBodyContent(
+    plainSource: String,
+    style: TextStyle,
+    onClickCitation: (String) -> Unit,
+    policy: MessageRenderPolicy,
+    modifier: Modifier = Modifier,
+) {
+    val settings = LocalSettings.current.displaySetting
     // 文本染色：引号与括号一遍扫完，按配对符号的首字符决定用引号色还是括号色
     // 引号色变量与上游 quotedText 用的 quoteColor 区分开，避免同名遮蔽
     val darkMode = LocalDarkMode.current
     val localQuoteColor = if (settings.enableTextColor) {
         settings.quoteColor.ifBlank { if (darkMode) "#E18A24" else "#C7731E" }
     } else null
-    val coloredContent = if (localQuoteColor == null) {
-        plainSource
-    } else {
-        val bracketColor = settings.bracketColor.ifBlank { if (darkMode) "#7EAFC4" else "#5B8DEF" }
-        // 分段处理：配对永不跨代码块，否则跨块引号/括号会把 span 注进代码块
-        plainSource.transformOutsideCodeBlocks { segment ->
-            val latexSpans = LATEX_SPAN_REGEX.findAll(segment).map { it.range }.toList()
-            TEXT_COLOR_REGEX.replace(segment) { match ->
-                val opener = match.value.firstOrNull()
-                if (opener == null ||
-                    latexSpans.any { match.range.first in it && match.range.last <= it.last }
-                ) {
-                    match.value
-                } else {
-                    val color = if (opener in BRACKET_OPENERS) bracketColor else localQuoteColor
-                    "<span style=\"color:$color\">${match.value}</span>"
+    val bracketColor = if (localQuoteColor != null) {
+        settings.bracketColor.ifBlank { if (darkMode) "#7EAFC4" else "#5B8DEF" }
+    } else null
+    val preprocessed = remember(plainSource, localQuoteColor, bracketColor) {
+        val coloredContent = if (localQuoteColor == null || bracketColor == null) {
+            plainSource
+        } else {
+            // 分段处理：配对永不跨代码块，否则跨块引号/括号会把 span 注进代码块
+            plainSource.transformOutsideCodeBlocks { segment ->
+                val latexSpans = LATEX_SPAN_REGEX.findAll(segment).map { it.range }.toList()
+                TEXT_COLOR_REGEX.replace(segment) { match ->
+                    val opener = match.value.firstOrNull()
+                    if (opener == null ||
+                        latexSpans.any { match.range.first in it && match.range.last <= it.last }
+                    ) {
+                        match.value
+                    } else {
+                        val color = if (opener in BRACKET_OPENERS) bracketColor else localQuoteColor
+                        "<span style=\"color:$color\">${match.value}</span>"
+                    }
                 }
             }
         }
+        preProcessMarkdown(coloredContent)
     }
-
-    val preprocessed = preProcessMarkdown(coloredContent)
 
     val enableLatexRendering = settings.enableLatexRendering
     val enableQuoteHighlight = settings.enableQuoteHighlight
@@ -342,37 +359,48 @@ fun MarkdownBlock(
     val density = LocalDensity.current
     val quoteColor = MaterialTheme.colorScheme.tertiary
     val defaultTheme = MarkdownDefaults.theme(style)
-    // 斜体着色：主题导入的 emphasis 样式优先，其次用户设置的斜体颜色，最后回退默认灰（与 WebView 渲染一致）
-    val emphasis = remember(settings.themeMarkdownStyle, settings.italicsColor) {
+    val isGlassMode = me.rerere.rikkahub.ui.theme.LocalMaterialMode.current.isGlass
+    // Opus 5.5：斜体旁白在液态玻璃模式下用高可读深灰（#3C3C43 α 0.75 / 深色 #EBEBF5 α 0.78），不降灰度致阅读发累
+    val defaultItalicColor = if (isGlassMode) {
+        if (darkMode) Color(0xFFEBEBF5).copy(alpha = 0.78f) else Color(0xFF3C3C43).copy(alpha = 0.75f)
+    } else {
+        Color(0xFF919191)
+    }
+    val emphasis = remember(settings.themeMarkdownStyle, settings.italicsColor, defaultItalicColor) {
         SpanStyle(
             color = settings.themeMarkdownStyle.emphasisColor
                 ?: parseCssColor(settings.italicsColor)?.let { Color(it) }
-                ?: Color(0xFF919191),
+                ?: defaultItalicColor,
             background = settings.themeMarkdownStyle.emphasisBackground ?: Color.Unspecified,
         )
     }
-    val theme = remember(defaultTheme, fontSize, density, enableQuoteHighlight, quoteColor, emphasis) {
+    val theme = remember(defaultTheme, fontSize, density, enableQuoteHighlight, quoteColor, emphasis, isGlassMode, settings.fontSizeRatio) {
         defaultTheme.copy(
             inlineCode = defaultTheme.inlineCode.copy(
                 fontFamily = JetbrainsMono,
                 fontFeatureSettings = "'calt' 0, 'liga' 0, 'clig' 0",
             ),
-            // 段落间距跟随字号，调整字体大小时保持比例
-            blockSpacing = if (fontSize.isSp) with(density) { fontSize.toDp() } else defaultTheme.blockSpacing,
+            // Opus 5.5：液态玻璃模式下段距 10dp（随字号比例缩放）
+            blockSpacing = when {
+                isGlassMode -> (10f * settings.fontSizeRatio).dp
+                fontSize.isSp -> with(density) { fontSize.toDp() }
+                else -> defaultTheme.blockSpacing
+            },
             quotedText = SpanStyle(color = quoteColor).takeIf { enableQuoteHighlight },
             emphasis = emphasis,
         )
     }
 
     val currentOnClickCitation by rememberUpdatedState(onClickCitation)
-    val components = remember(enableLatexRendering) {
+    val allowPreview = remember(plainSource, policy) { policy.allowCodePreview(plainSource) }
+    val components = remember(enableLatexRendering, allowPreview) {
         MarkdownComponents(
             codeBlock = { block ->
                 HighlightCodeBlock(
                     code = block.code,
                     language = block.language ?: "plaintext",
                     modifier = Modifier.fillMaxWidth(),
-                    completeCodeBlock = block.closed,
+                    completeCodeBlock = block.closed && allowPreview,
                 )
             },
             image = { image, _ ->

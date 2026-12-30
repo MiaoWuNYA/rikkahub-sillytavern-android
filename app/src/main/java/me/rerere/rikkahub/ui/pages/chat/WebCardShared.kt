@@ -36,13 +36,19 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.ui.components.message.tools.toolDisplayName
+import me.rerere.rikkahub.ui.components.richtext.MixedContentPiece
 import me.rerere.rikkahub.ui.components.richtext.TrackWebViewPresence
 import me.rerere.rikkahub.ui.components.richtext.decodeEscapedCardHtml
+import me.rerere.rikkahub.ui.components.richtext.hasCompleteCardSource
+import me.rerere.rikkahub.ui.components.richtext.hasUnclosedRawText
 import me.rerere.rikkahub.ui.components.richtext.parseCardDocument
 import me.rerere.rikkahub.ui.components.richtext.splitCardSegments
+import me.rerere.rikkahub.ui.components.richtext.splitMixedMessagePieces
+import me.rerere.rikkahub.ui.components.richtext.trimCardEdges
 import me.rerere.rikkahub.utils.computeAIIconByName
 import me.rerere.rikkahub.utils.toMessageTimeString
 import java.security.MessageDigest
+import kotlin.uuid.Uuid
 import android.graphics.Color as AndroidColor
 
 internal fun androidx.compose.ui.graphics.Color.toCssHex(): String =
@@ -173,6 +179,13 @@ internal data class WebLabels(
     val translation: String = "",
 )
 
+// 索引所有分支；重复 ID 沿用原先 nodes.find 的首个匹配。
+internal fun indexWebMessageNodes(nodes: List<MessageNode>): Map<Uuid, MessageNode> = buildMap {
+    for (node in nodes) {
+        for (message in node.messages) getOrPut(message.id) { node }
+    }
+}
+
 internal fun buildState(
     messages: List<UIMessage>,
     assistant: Assistant,
@@ -182,6 +195,7 @@ internal fun buildState(
     placeholder: String,
     cardStyle: String,
     nodes: List<MessageNode> = emptyList(),
+    nodeOf: Map<Uuid, MessageNode> = indexWebMessageNodes(nodes),
     iconText: (String) -> String? = { null },
     labels: WebLabels = WebLabels(),
     // 生成中与否由原生权威下发：页面据此开关流式指示，不再靠消息内容自己猜
@@ -191,7 +205,7 @@ internal fun buildState(
         "messages",
         buildJsonArray {
             messages.forEach { message ->
-                val node = nodes.find { node -> node.messages.any { it.id == message.id } }
+                val node = nodeOf[message.id]
                 add(
                     buildMessage(
                         message = message,
@@ -310,46 +324,15 @@ internal fun buildMessage(
                 else -> Unit
             }
         }
-        textParts.forEach { part ->
-            var cardIndex = 0
-            splitCardSegments(decodeEscapedCardHtml(part.text)).forEach { (isCard, segment) ->
-                if (isCard) {
-                    // 卡片段自己也要剥围栏、拆文档。带 ``` 围栏或 <html>/<head> 外壳的原文
-                    // 塞进 iframe 的 body 会把解析树整个搞乱：样式表落进正文变成可见文本、
-                    // 卡片脚本拿不到预期的 DOM（表现为卡片停在 opacity:0、页面里出现一段 JS 源码）。
-                    val document = parseCardDocument(stripLoneFences(segment))
-                    if (document.bodyHtml.isBlank()) return@forEach
-                    add(
-                        buildJsonObject {
-                            put("type", "card")
-                            put("index", cardIndex++)
-                            put("html", document.bodyHtml)
-                            if (document.headHtml.isNotBlank()) put("head", document.headHtml)
-                            val own = document.styleCss.ifBlank { messageStyle }
-                            if (own.isNotBlank()) put("style", own)
-                        }
-                    )
-                } else {
-                    // 卡片段的围栏标记会落在正文段里，单独成行的围栏要剥掉，
-                    val cleaned = stripLoneFences(segment)
-                    if (cleaned.isNotBlank()) {
-                        add(
-                            buildJsonObject {
-                                put("type", "text")
-                                put("text", cleaned)
-                            }
-                        )
-                    }
-                }
-            }
-        }
+        textParts.forEach { part -> addAll(webCardBlocks(part.text, messageStyle)) }
     }
 
     val model = message.modelSnapshot
     val useAssistantAvatar =
         !isUser && (settings.displaySetting.useAssistantAvatar || assistant.useAssistantAvatar)
     val name = message.name?.takeIf { it.isNotBlank() } ?: when {
-        isUser -> settings.displaySetting.userNickname.ifBlank { "You" }
+        isUser -> settings.personas.find { it.id == settings.activePersonaId }?.name?.takeIf { it.isNotBlank() }
+            ?: settings.displaySetting.userNickname.ifBlank { "You" }
         useAssistantAvatar || model == null -> assistant.name.ifBlank { "Assistant" }
         else -> model.displayName
     }
@@ -415,7 +398,7 @@ internal fun buildMacros(
     val card = assistant.tavernData
     return buildJsonObject {
         put("char", assistant.name)
-        put("user", settings.displaySetting.userNickname.ifBlank { "You" })
+        put("user", persona?.name?.takeIf { it.isNotBlank() } ?: settings.displaySetting.userNickname.ifBlank { "You" })
         put("persona", persona?.description.orEmpty())
         put("description", card?.description?.takeIf { it.isNotBlank() } ?: assistant.systemPrompt)
         put("personality", card?.personality.orEmpty())
@@ -515,12 +498,52 @@ internal fun extractCardStyle(assistant: Assistant): String {
         .joinToString("\n")
 }
 
-// 去掉单独成行的围栏标记（``` 或 ```lang），保留正文内容
-internal fun stripLoneFences(text: String): String = text
-    .lines()
-    .filterNot { line -> line.trim().matches(Regex("```[a-zA-Z0-9+-]*")) }
-    .joinToString("\n")
-    .trim()
+private fun webCardSegments(source: String): List<Pair<Boolean, String>> {
+    // 围栏由混排解析器按原始边界处理，避免把代码示例或未闭合围栏里的脚本单独提取出来。
+    if ("```" !in source && "~~~" !in source) {
+        if (!hasCompleteCardSource(source)) return listOf(false to source)
+        // 保留裸卡原有的样式、正文和脚本组合。同名嵌套标签可能让旧切分提前结束。
+        val segments = splitCardSegments(source)
+        if (segments.all { (card, html) -> !card || html == source || hasCompleteCardSource(html) }) {
+            return segments
+        }
+    }
+    return splitMixedMessagePieces(source).map { piece ->
+        when (piece) {
+            is MixedContentPiece.MarkdownBody -> false to piece.text
+            is MixedContentPiece.HtmlPanel -> true to piece.html
+        }
+    }
+}
+
+internal fun webCardBlocks(text: String, messageStyle: String = ""): JsonArray = buildJsonArray {
+    var cardIndex = 0
+    val source = decodeEscapedCardHtml(text).trimCardEdges()
+    for ((isCard, segment) in webCardSegments(source)) {
+        if (segment.isBlank()) continue
+        val document = if (isCard) parseCardDocument(segment) else null
+        // 拆文档时脚本字符串中的 </body> 也可能导致输出被截断，检查实际下发的片段。
+        if (document == null ||
+            (document.bodyHtml != segment && hasUnclosedRawText(document.bodyHtml)) ||
+            (document.headHtml.isNotBlank() && hasUnclosedRawText(document.headHtml))
+        ) {
+            add(buildJsonObject {
+                put("type", "text")
+                put("text", segment)
+            })
+            continue
+        }
+        if (document.bodyHtml.isBlank()) continue
+        add(buildJsonObject {
+            put("type", "card")
+            put("index", cardIndex++)
+            put("html", document.bodyHtml)
+            if (document.headHtml.isNotBlank()) put("head", document.headHtml)
+            val own = document.styleCss.ifBlank { messageStyle }
+            if (own.isNotBlank()) put("style", own)
+        })
+    }
+}
 
 // 页面算 tok/s 与耗时用的是毫秒时间戳，时区取本机，与原生 Duration 计算一致
 private fun kotlinx.datetime.LocalDateTime.toEpochMillis(): Long =
