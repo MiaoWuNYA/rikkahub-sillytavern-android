@@ -5,14 +5,11 @@ import kotlinx.datetime.toInstant
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.findThoughtBlocks
 import kotlin.time.Clock
 import kotlin.time.Instant
 
-// 同时认 <think> 与 <thinking>；只识别回复最开头的思考块
-private val THINKING_REGEX = Regex(
-    "\\A\\s*<(think|thinking)>([\\s\\S]*?)(</(?:think|thinking)>|$)",
-    RegexOption.IGNORE_CASE,
-)
+private val THINKING_TAGS = listOf("think", "thinking", "thought").map { "<$it>" to "</$it>" }
 
 // 部分供应商不会返回reasoning parts, 所以需要这个transformer
 object ThinkTagTransformer : OutputMessageTransformer {
@@ -44,42 +41,43 @@ internal fun List<UIMessage>.transformThinkTags(
     if (message.role != MessageRole.ASSISTANT) {
         return@map message
     }
-    if (message.hasPart<UIMessagePart.Reasoning>()) {
-        return@map if (generationFinished) {
-            message.copy(
-                parts = message.parts.map { part ->
-                    if (part is UIMessagePart.Reasoning && part.finishedAt == null) {
-                        part.copy(finishedAt = now)
-                    } else {
-                        part
-                    }
+    val parts = buildList<UIMessagePart> {
+        var hasBody = false
+        for (part in message.parts) {
+            if (part !is UIMessagePart.Text) {
+                add(if (generationFinished && part is UIMessagePart.Reasoning && part.finishedAt == null) {
+                    part.copy(finishedAt = now)
+                } else part)
+                continue
+            }
+            val text = part.text
+            val blocks = findThoughtBlocks(text, THINKING_TAGS, allowUnclosed = true, ignoreCase = true, allowEmpty = true)
+            var cursor = 0
+            // 签名只随第一个正文片段保留一次，不复制到合成的推理段。
+            var metadata = part.metadata
+            for (block in blocks) {
+                val before = text.substring(cursor, block.start)
+                // 正文中孤立的开标签可能只是说明文字。
+                if (!block.closed && (hasBody || before.isNotBlank())) {
+                    val startsLine = '\n' in before && before.substringAfterLast('\n').isBlank()
+                    if (generationFinished || (!startsLine && cursor == 0)) break
                 }
-            )
-        } else {
-            message
+                if (before.isNotEmpty() && (hasBody || before.isNotBlank())) {
+                    add(UIMessagePart.Text(before, metadata))
+                    metadata = null
+                    hasBody = true
+                }
+                add(UIMessagePart.Reasoning(
+                    reasoning = block.content.trim(),
+                    createdAt = message.createdAt.toInstant(TimeZone.currentSystemDefault()),
+                    finishedAt = if (generationFinished || block.closed) now else null,
+                ))
+                cursor = block.endExclusive
+            }
+            if (cursor == 0) add(part)
+            else if (cursor < text.length || metadata != null) add(UIMessagePart.Text(text.substring(cursor), metadata))
+            if (!hasBody && text.substring(cursor).isNotBlank()) hasBody = true
         }
     }
-
-    val textPartIndex = message.parts.indexOfFirst { part ->
-        part is UIMessagePart.Text && part.text.isNotBlank()
-    }
-    val textPart = message.parts.getOrNull(textPartIndex) as? UIMessagePart.Text
-        ?: return@map message
-    val match = THINKING_REGEX.find(textPart.text) ?: return@map message
-    val hasClosingTag = match.groups[3]?.value?.isNotEmpty() == true
-    val reasoning = UIMessagePart.Reasoning(
-        reasoning = match.groupValues[2].trim(),
-        createdAt = message.createdAt.toInstant(timeZone = TimeZone.currentSystemDefault()),
-        finishedAt = if (generationFinished || hasClosingTag) now else null,
-    )
-    val strippedText = textPart.copy(text = textPart.text.removeRange(match.range))
-
-    message.copy(
-        parts = buildList {
-            addAll(message.parts.subList(0, textPartIndex))
-            add(reasoning)
-            add(strippedText)
-            addAll(message.parts.subList(textPartIndex + 1, message.parts.size))
-        }
-    )
+    if (parts == message.parts) message else message.copy(parts = parts)
 }

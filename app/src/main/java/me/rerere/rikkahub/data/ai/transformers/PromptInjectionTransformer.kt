@@ -12,6 +12,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.rikkahub.data.ai.VectorStoreCache
 import me.rerere.rikkahub.data.ai.resolveEmbeddingModel
+import me.rerere.rikkahub.data.datastore.resolveEffectivePersona
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AuthorNotePosition
 import me.rerere.rikkahub.data.model.InjectionPosition
@@ -141,9 +142,7 @@ object PromptInjectionTransformer : InputMessageTransformer, KoinComponent {
             worldInfoUseGroupScoring = ctx.settings.worldInfoUseGroupScoring,
             generationType = ctx.generationType,
             onOverflow = { ctx.processingStatus?.value = l10n("世界书预算已满，部分条目未注入", "World book budget is full; some entries were not injected") },
-            personaDescription = ctx.settings.personas
-                .firstOrNull { p -> p.id == ctx.settings.activePersonaId && p.enabled }
-                ?.description ?: "",
+            personaDescription = ctx.settings.resolveEffectivePersona(ctx.assistant.id)?.description.orEmpty(),
             vectorActivatedIds = vectorActivatedIds,
             tickState = !alreadyTicked,
             frozenInjections = frozen?.injections,
