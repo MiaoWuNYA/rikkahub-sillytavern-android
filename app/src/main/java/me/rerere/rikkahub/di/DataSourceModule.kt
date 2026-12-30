@@ -287,7 +287,8 @@ val dataSourceModule = module {
             usageRecorder = get(),
             memoryRepository = get(),
             conversationRepo = get(),
-            consolidationDao = get(),
+            database = get(),
+            privateStorage = get<Context>().noBackupFilesDir,
             settingsStore = get(),
         )
     }

@@ -21,6 +21,7 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.LargeFlexibleTopAppBar
@@ -31,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +40,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
@@ -47,7 +50,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.ui.toast.ToastType
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Add01
+import me.rerere.hugeicons.stroke.ArrowLeft01
 import me.rerere.hugeicons.stroke.Cancel01
+import me.rerere.hugeicons.stroke.CheckmarkCircle02
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.PencilEdit01
 import me.rerere.rikkahub.R
@@ -87,9 +92,18 @@ fun MemoryFilePage(memoryId: String, path: String?) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     val isNew = path == null
-    val file = (state as? MemoryFileState.Loaded)?.file
-    // 新文件没有内容可看，直接进编辑
-    var editing by rememberSaveable { mutableStateOf(isNew) }
+    // 版本由原文决定。只在开始编辑或自己的保存成功时更新基准，不跟随仓库刷新。
+    var originalPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var originalContent by rememberSaveable { mutableStateOf("") }
+    val original = remember(originalPath, originalContent) {
+        originalPath?.let { MemoryFile(it, originalContent, 0) }
+    }
+    val editing = isNew || original != null
+    val file = when {
+        isNew -> null
+        editing -> original
+        else -> (state as? MemoryFileState.Loaded)?.file
+    }
     var draftPath by rememberSaveable { mutableStateOf("") }
     var draftTitle by rememberSaveable { mutableStateOf("") }
     var draftDescription by rememberSaveable { mutableStateOf("") }
@@ -97,7 +111,13 @@ fun MemoryFilePage(memoryId: String, path: String?) {
     // 别名输入框里还没加进列表的那个
     var draftAliasInput by rememberSaveable { mutableStateOf("") }
     var draftBody by rememberSaveable { mutableStateOf("") }
-    var showDeleteDialog by remember { mutableStateOf(false) }
+    fun currentDraft() = MemoryFileDraft(
+        draftPath, draftTitle, draftDescription, draftAliases, draftAliasInput, draftBody,
+    )
+    val draft = currentDraft()
+    var deleteVersion by remember { mutableStateOf<String?>(null) }
+    var showDiscardDialog by rememberSaveable { mutableStateOf(false) }
+    val initialDraft = remember(file) { MemoryFileDraft.initial(file) }
 
     val pathConflictMessage = stringResource(R.string.memory_file_page_path_conflict)
 
@@ -108,8 +128,8 @@ fun MemoryFilePage(memoryId: String, path: String?) {
         MemoryFile(path = normalizedDraftPath.orEmpty(), content = "", updatedAt = 0)
     }
     // 输入框里打了字没点添加就保存的，也算一个别名，不然就悄悄丢了
-    val draftContent = remember(base, draftTitle, draftDescription, draftAliases, draftAliasInput, draftBody) {
-        base.contentWith(draftTitle, draftDescription, draftAliases.withAlias(draftAliasInput), draftBody)
+    val draftContent = remember(base, draft) {
+        base.contentWith(draft.title, draft.description, draft.aliases.withAlias(draft.aliasInput), draft.body)
     }
     // 和没改过的各项拼出来的内容比，而不是和原文比：原文的 YAML 写法可能和这里拼的不一样，
     // 直接比的话什么都没改也会显示成可以保存
@@ -118,15 +138,41 @@ fun MemoryFilePage(memoryId: String, path: String?) {
     }
     // 和仓库层一样只拦变大的超限：迁移来的旧记忆可能本来就超限，得允许分几次删小
     val currentSize = remember(file) { file?.content?.toByteArray()?.size ?: 0 }
-    val draftSize = draftContent.toByteArray().size
-    val draftContentValid = draftSize <= MemoryFile.MAX_BYTES || draftSize <= currentSize
+    val draftSize = remember(draftContent, draftBody) { MemoryFileSize(draftContent, draftBody) }
+    val draftContentValid = draftSize.allowsWrite(currentSize)
+    val save by vm.draftSave.collectAsStateWithLifecycle()
+    val inFlight = save != null
     val canSave = draftContentValid && if (isNew) draftPathValid else draftContent != unchangedContent
 
-    fun onSaved(result: MemoryWriteResult) {
+    fun exitEditor() {
+        showDiscardDialog = false
+        if (isNew) navController.popBackStack() else {
+            originalPath = null
+            originalContent = ""
+        }
+    }
+
+    LaunchedEffect(save) {
+        val request = save ?: return@LaunchedEffect
+        val result = request.result ?: return@LaunchedEffect
+        if (!vm.consumeSave(request)) return@LaunchedEffect
         when (result) {
-            is MemoryWriteResult.Success -> if (isNew) navController.popBackStack() else editing = false
+            is MemoryWriteResult.Success -> {
+                // 比较输入框原值，包括尚未添加的别名和路径，不能只比格式化后的文件内容。
+                if (currentDraft() == request.draft) {
+                    exitEditor()
+                } else {
+                    val saved = requireNotNull(result.file)
+                    originalPath = saved.path
+                    originalContent = saved.content
+                }
+            }
             is MemoryWriteResult.Conflict -> toaster.show(
-                message = pathConflictMessage,
+                message = when {
+                    isNew && originalPath != MemoryFile.normalizePath(request.draft.path) -> pathConflictMessage
+                    result.current == null -> "文件已被删除，未保存。草稿已保留，请先复制内容再退出。"
+                    else -> "文件已被修改，未覆盖最新版本。草稿已保留，请复制内容后重新编辑。"
+                },
                 type = ToastType.Error,
             )
 
@@ -134,8 +180,12 @@ fun MemoryFilePage(memoryId: String, path: String?) {
         }
     }
 
-    // 编辑已有文件时，返回是放弃修改回到详情，而不是离开页面
-    BackHandler(enabled = editing && !isNew) { editing = false }
+    fun requestExit() {
+        if (vm.draftSave.value != null) return
+        if (currentDraft() != initialDraft || (isNew && original != null)) showDiscardDialog = true else exitEditor()
+    }
+
+    BackHandler(enabled = editing, onBack = ::requestExit)
 
     Scaffold(
         topBar = {
@@ -154,59 +204,48 @@ fun MemoryFilePage(memoryId: String, path: String?) {
                     }
                 },
                 navigationIcon = {
-                    if (editing && !isNew) {
-                        FilledTonalIconButton(
-                            onClick = { editing = false },
-                            shapes = IconButtonDefaults.shapes(),
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = CustomColors.listItemColors.containerColor
-                            ),
-                        ) {
-                            Icon(
-                                imageVector = HugeIcons.Cancel01,
-                                contentDescription = stringResource(R.string.cancel),
-                            )
-                        }
+                    if (editing) {
+                        MemoryToolbarAction(
+                            icon = if (isNew) HugeIcons.ArrowLeft01 else HugeIcons.Cancel01,
+                            description = stringResource(if (isNew) R.string.back else R.string.cancel),
+                            navigation = true,
+                            enabled = !inFlight,
+                            onClick = ::requestExit,
+                        )
                     } else {
                         BackButton()
                     }
                 },
                 actions = {
                     if (editing) {
-                        TextButton(
-                            enabled = canSave,
+                        MemoryToolbarAction(
+                            icon = HugeIcons.CheckmarkCircle02,
+                            description = stringResource(R.string.assistant_page_save),
+                            textOnly = true,
+                            enabled = canSave && !inFlight,
                             onClick = {
-                                if (isNew) {
-                                    vm.create(draftPath, draftContent, ::onSaved)
-                                } else {
-                                    vm.save(draftContent, ::onSaved)
-                                }
+                                if (canSave && !inFlight) vm.saveDraft(draft, draftContent, original)
                             },
-                        ) {
-                            Text(stringResource(R.string.assistant_page_save))
-                        }
+                        )
                     } else if (file != null) {
-                        IconButton(
+                        MemoryToolbarAction(
+                            icon = HugeIcons.PencilEdit01,
+                            description = stringResource(R.string.edit),
                             onClick = {
-                                draftTitle = file.title
-                                draftDescription = file.description
-                                draftAliases = file.aliases
+                                draftTitle = initialDraft.title
+                                draftDescription = initialDraft.description
+                                draftAliases = initialDraft.aliases
                                 draftAliasInput = ""
-                                draftBody = file.editableBody
-                                editing = true
+                                draftBody = initialDraft.body
+                                originalContent = file.content
+                                originalPath = file.path
                             },
-                        ) {
-                            Icon(
-                                imageVector = HugeIcons.PencilEdit01,
-                                contentDescription = stringResource(R.string.edit),
-                            )
-                        }
-                        IconButton(onClick = { showDeleteDialog = true }) {
-                            Icon(
-                                imageVector = HugeIcons.Delete01,
-                                contentDescription = stringResource(R.string.delete),
-                            )
-                        }
+                        )
+                        MemoryToolbarAction(
+                            icon = HugeIcons.Delete01,
+                            description = stringResource(R.string.delete),
+                            onClick = { deleteVersion = file.version },
+                        )
                     }
                 },
                 scrollBehavior = scrollBehavior,
@@ -233,6 +272,7 @@ fun MemoryFilePage(memoryId: String, path: String?) {
                 onAliasInputChange = { draftAliasInput = it },
                 body = draftBody,
                 onBodyChange = { draftBody = it },
+                size = draftSize,
                 contentValid = draftContentValid,
             )
 
@@ -255,19 +295,62 @@ fun MemoryFilePage(memoryId: String, path: String?) {
     }
 
     RikkaConfirmDialog(
-        show = showDeleteDialog,
+        show = showDiscardDialog,
+        title = "放弃未保存的修改？",
+        confirmText = "放弃修改",
+        dismissText = "继续编辑",
+        onConfirm = ::exitEditor,
+        onDismiss = { showDiscardDialog = false },
+        text = { Text("退出编辑后，草稿内容将丢失。") },
+    )
+
+    RikkaConfirmDialog(
+        show = deleteVersion != null,
         title = stringResource(R.string.confirm_delete),
         confirmText = stringResource(R.string.confirm),
         dismissText = stringResource(R.string.cancel),
         onConfirm = {
-            showDeleteDialog = false
-            vm.delete { navController.popBackStack() }
+            val version = deleteVersion ?: return@RikkaConfirmDialog
+            deleteVersion = null
+            vm.delete(ifVersion = version) { result ->
+                when (result) {
+                    is MemoryWriteResult.Success -> navController.popBackStack()
+                    is MemoryWriteResult.Conflict -> toaster.show(
+                        message = if (result.current == null) "文件已被删除。" else "文件已被修改，未删除。请核对最新内容。",
+                        type = ToastType.Error,
+                    )
+                    is MemoryWriteResult.Rejected -> toaster.show(message = result.reason, type = ToastType.Error)
+                }
+            }
         },
-        onDismiss = { showDeleteDialog = false },
+        onDismiss = { deleteVersion = null },
         text = {
-            Text(text = file?.path.orEmpty())
+            Text(text = file?.path ?: path.orEmpty())
         }
     )
+}
+
+@Composable
+private fun MemoryToolbarAction(
+    icon: ImageVector,
+    description: String,
+    enabled: Boolean = true,
+    navigation: Boolean = false,
+    textOnly: Boolean = false,
+    onClick: () -> Unit,
+) {
+    when {
+        navigation -> FilledTonalIconButton(
+            onClick = onClick,
+            enabled = enabled,
+            shapes = IconButtonDefaults.shapes(),
+            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                containerColor = CustomColors.listItemColors.containerColor,
+            ),
+        ) { Icon(icon, description) }
+        textOnly -> TextButton(onClick = onClick, enabled = enabled) { Text(description) }
+        else -> IconButton(onClick = onClick, enabled = enabled) { Icon(icon, description) }
+    }
 }
 
 @Composable
@@ -275,6 +358,7 @@ private fun MemoryFileDetail(
     innerPadding: PaddingValues,
     file: MemoryFile,
 ) {
+    val size = remember(file) { MemoryFileSize(file.content, file.editableBody) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -287,6 +371,7 @@ private fun MemoryFileDetail(
             item(
                 overlineContent = { Text(stringResource(R.string.memory_file_page_last_updated)) },
                 headlineContent = { Text(Instant.ofEpochMilli(file.updatedAt).toLocalDateTime()) },
+                supportingContent = { MemorySizeLabel(size) },
             )
             if (file.description.isNotEmpty()) {
                 item(
@@ -322,11 +407,48 @@ private fun MemoryFileDetail(
     }
 }
 
+@Composable
+private fun MemorySizeLabel(size: MemoryFileSize, contentValid: Boolean = true) {
+    val limit = MemoryFile.MAX_BYTES / 1024
+    val hint = when {
+        !size.overLimit -> ""
+        !contentValid -> "\n超过 $limit KiB，请缩减内容后再保存。"
+        else -> "\n超过 $limit KiB，仍可分次删减，文件大小不能增加。"
+    }
+    Text(
+        text = "正文 ${size.characters} 字 · 文件 ${size.bytes} 字节（UTF-8）/ $limit KiB$hint",
+        style = MaterialTheme.typography.bodySmall,
+        color = if (size.overLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun MemoryEditorLayout(
+    innerPadding: PaddingValues,
+    size: MemoryFileSize,
+    contentValid: Boolean,
+    content: @Composable () -> Unit,
+) {
+    // 在滚动区域外处理键盘和导航栏边距，长正文滚动时仍能看到文件大小。
+    Column(Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding).imePadding()) {
+        Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            MemorySizeLabel(size, contentValid)
+        }
+        Column(
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) { content() }
+    }
+}
+
 /**
  * @param path 新建时要填的路径，编辑已有文件时为 null
  * @param titlePlaceholder 标题留空时界面上会显示的名字，从路径推出来
  * @param aliasInput 别名输入框里还没加进 [aliases] 的那个
- * @param contentValid 拼出来的整个文件是否没超过大小上限
+ * @param contentValid 拼出的文件大小是否允许保存
  */
 @Composable
 private fun MemoryFileEditor(
@@ -345,22 +467,10 @@ private fun MemoryFileEditor(
     onAliasInputChange: (String) -> Unit,
     body: String,
     onBodyChange: (String) -> Unit,
+    size: MemoryFileSize,
     contentValid: Boolean,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(innerPadding)
-            // 导航栏那一段已经在 innerPadding 里了，不标成用掉的话 imePadding 会再留一次
-            .consumeWindowInsets(innerPadding)
-            // 放在滚动外面：键盘弹出时可滚动的区域跟着变矮，正在输入的那一行才会被滚到键盘上方
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        // 紧跟在顶栏的标题下面，左边和标题对齐
+    MemoryEditorLayout(innerPadding, size, contentValid) {
         Text(
             text = stringResource(R.string.memory_file_page_edit_warning),
             style = MaterialTheme.typography.bodySmall,
@@ -375,6 +485,7 @@ private fun MemoryFileEditor(
                         value = path,
                         onValueChange = onPathChange,
                         placeholder = { Text("/topics/food.md") },
+                        supportingText = { Text(memoryPathHint(path)) },
                         isError = path.isNotEmpty() && !pathValid,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),

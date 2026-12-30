@@ -13,6 +13,8 @@ import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
 
+private val suToken = Regex("""\bsu\b""")
+
 /**
  * Shell 执行工具 — execute_command
  * 在 Android 沙箱中执行 shell 命令，返回 stdout、stderr 和退出码。
@@ -27,7 +29,7 @@ fun createShellTools(): List<Tool> {
                 Use file_read/write/list/copy/move for file operations. Use for: logcat, device info, grep, zip, builds.
                 Avoid: interactive commands (they will hang). 600s timeout.
             """.trimIndent().replace("\n", " "),
-            needsApproval = { false },
+            needsApproval = { true },
             parameters = {
                 InputSchema.Obj(
                     properties = buildJsonObject {
@@ -42,8 +44,10 @@ fun createShellTools(): List<Tool> {
             execute = { args ->
                 val command = args.jsonObject["command"]?.jsonPrimitive?.content
                     ?: error("command parameter is required")
+                // 拒绝显式提权请求；仍只以应用身份启动系统 shell。
+                require(!suToken.containsMatchIn(command.filterNot { it in "'\"\\" })) { "su is not supported" }
                 val process = try {
-                    Runtime.getRuntime().exec(arrayOf("sh", "-c", command))
+                    Runtime.getRuntime().exec(arrayOf("/system/bin/sh", "-c", command))
                 } catch (e: Exception) {
                     error("Failed to start command: ${e.message}")
                 }

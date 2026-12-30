@@ -61,6 +61,23 @@ class PendingRestoreTest {
         assertEquals("subsequent user changes", database().readText())
     }
 
+    @Test fun fileDirectoryConflictsAreRejectedBeforeMovingLiveFiles() = runBlocking {
+        write(database(), "old database")
+        val original = write(File(temporary.root, "files/skills/foo/assets/a.png"), "keep")
+        for (path in listOf("skills/foo/assets", "skills/foo/assets/a.png/child")) {
+            val restore = restore()
+            val staging = restore.createStagingDirectory()
+            write(File(staging, "payload/database/rikka_hub"), "new database")
+            write(File(staging, "payload/files/$path"), "replacement")
+            restore.publish(staging)
+            val failure = runCatching { restore.apply { error("No settings expected") } }.exceptionOrNull()
+            assertTrue(failure is RestoreFailedException && failure.cause is IllegalArgumentException)
+            assertEquals("keep", original.readText())
+            assertEquals("old database", database().readText())
+            assertFalse(File(temporary.root, "restore/pending").exists())
+        }
+    }
+
     @Test fun failedSettingsWriteRestoresOriginalDatabaseAndSidecarsAndCanRetry() = runBlocking {
         write(database(), "old database")
         write(File(database().path + "-wal"), "old wal")

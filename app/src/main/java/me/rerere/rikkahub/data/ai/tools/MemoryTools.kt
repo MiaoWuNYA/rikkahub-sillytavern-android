@@ -91,6 +91,7 @@ fun buildMemoryTools(
     ),
     Tool(
         name = MemoryToolNames.WRITE,
+        needsApproval = { true },
         description = """
             Create a memory file or overwrite it entirely. content is the complete file; lines not included are removed.
             if_version: pass "new" for a new file, or the version returned by the most recent read or write of an existing file.
@@ -115,6 +116,7 @@ fun buildMemoryTools(
     ),
     Tool(
         name = MemoryToolNames.STR_REPLACE,
+        needsApproval = { true },
         description = """
             Replace the single occurrence of old_str in a memory file with new_str. An empty new_str deletes it.
             Rejected when old_str matches zero or several places.
@@ -140,6 +142,7 @@ fun buildMemoryTools(
     ),
     Tool(
         name = MemoryToolNames.APPEND,
+        needsApproval = { true },
         description = "Append one line to the end of a memory file.",
         parameters = {
             InputSchema.Obj(
@@ -162,6 +165,7 @@ fun buildMemoryTools(
     ),
     Tool(
         name = MemoryToolNames.DELETE,
+        needsApproval = { true },
         description = "Delete an entire memory file. Only use when the user explicitly asks to forget a whole topic.",
         parameters = {
             InputSchema.Obj(

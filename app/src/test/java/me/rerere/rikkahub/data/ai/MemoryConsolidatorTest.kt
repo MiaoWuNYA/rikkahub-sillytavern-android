@@ -34,7 +34,10 @@ class MemoryConsolidatorTest {
     )
 
     private fun pending(messages: List<UIMessage>, consolidatedAt: Long, updatedAt: Long = 0) =
-        pendingMemoryTurns(messages, updatedAt = updatedAt, consolidatedAt = consolidatedAt, timeZone = zone)
+        pending(messages, MemoryProgress(consolidatedAt), updatedAt)
+
+    private fun pending(messages: List<UIMessage>, consolidatedAt: MemoryProgress, updatedAt: Long = 0) =
+        pendingMemoryTurns(messages, updatedAt, MemoryProgress.decode(consolidatedAt.encode()), timeZone = zone)
 
     @Test
     fun `only turns whose user message is newer than the mark are pending`() {
@@ -44,7 +47,7 @@ class MemoryConsolidatorTest {
 
         assertEquals(listOf(2, 4), result.turns.map { it.position })
         assertEquals(listOf("user 3", "reply 4"), result.turns.first().messages.map { it.value.toText() })
-        assertEquals(timeOf(7), result.consolidatedThrough)
+        assertEquals(timeOf(7), result.consolidatedThrough?.at)
     }
 
     @Test
@@ -54,7 +57,7 @@ class MemoryConsolidatorTest {
         val result = pending(messages, consolidatedAt = timeOf(5))
 
         assertTrue(result.turns.isEmpty())
-        assertEquals(timeOf(9), result.consolidatedThrough)
+        assertEquals(timeOf(9), result.consolidatedThrough?.at)
     }
 
     @Test
@@ -69,7 +72,7 @@ class MemoryConsolidatorTest {
 
             assertEquals(listOf(2), result.turns.map { it.position })
             // 进度停在没结束的那一轮前面，它下次还会被找出来
-            assertEquals(timeOf(5) - 1, result.consolidatedThrough)
+            assertEquals(timeOf(5) - 1, result.consolidatedThrough?.at)
         }
     }
 
@@ -107,13 +110,13 @@ class MemoryConsolidatorTest {
         assertEquals(15, first.totalTurns)
         assertEquals((0 until 12).map { it * 2 }, first.turns.map { it.position })
         // 进度停在第 13 轮前面，没交给模型的 3 轮还在
-        assertEquals(timeOf(25) - 1, first.consolidatedThrough)
+        assertEquals(timeOf(25) - 1, first.consolidatedThrough?.at)
 
         val second = pending(longChat, consolidatedAt = first.consolidatedThrough!!, updatedAt = timeOf(31))
 
         assertEquals(listOf(24, 26, 28), second.turns.map { it.position })
         assertEquals(3, second.totalTurns)
-        assertEquals(timeOf(31), second.consolidatedThrough)
+        assertEquals(timeOf(31), second.consolidatedThrough?.at)
     }
 
     @Test
@@ -121,22 +124,72 @@ class MemoryConsolidatorTest {
         val start = initialMemoryProgress(longChat, zone)
 
         // 最近 12 轮从第 4 轮开始
-        assertEquals(timeOf(7) - 1, start)
+        assertEquals(timeOf(7) - 1, start.at)
         assertEquals(12, pending(longChat, consolidatedAt = start).totalTurns)
-        assertEquals(0L, initialMemoryProgress(emptyList(), zone))
+        assertEquals(MemoryProgress(0), initialMemoryProgress(emptyList(), zone))
     }
 
     @Test
-    fun `turns sharing one timestamp still move progress forward`() {
+    fun `first scan of tied timestamps keeps only the last twelve and fixes the starting point`() {
         // 导入的对话可能每条消息都是同一个时间
         val imported = (1..14).flatMap { listOf(user(5, "question $it"), assistant(5)) }
         val start = initialMemoryProgress(imported, zone)
 
         val first = pending(imported, consolidatedAt = start)
 
+        assertEquals((3..14).map { "question $it" }, first.turns.map { it.userMessage.toText() })
+        assertEquals(12, first.totalTurns)
+        assertEquals(timeOf(5), first.consolidatedThrough?.at)
+        val done = checkNotNull(first.consolidatedThrough)
+        assertTrue(pending(imported, consolidatedAt = done).turns.isEmpty())
+        val appended = imported + user(5, "question 15") + assistant(5)
+        assertEquals(13, pending(appended, start).totalTurns)
+        assertEquals("question 15", pending(appended, done).turns.single().userMessage.toText())
+    }
+
+    @Test
+    fun `tracked backlog delivers every tied message once across persisted batches`() {
+        val imported = (1..14).flatMap { listOf(user(5, "question $it"), assistant(5)) }
+        val first = pending(imported, timeOf(4), timeOf(5))
+        assertEquals(14, first.totalTurns)
         assertEquals(12, first.turns.size)
-        assertEquals(timeOf(5), first.consolidatedThrough)
-        assertTrue(pending(imported, consolidatedAt = first.consolidatedThrough!!).turns.isEmpty())
+        val second = pending(imported, first.consolidatedThrough!!, timeOf(5))
+        assertEquals(2, second.totalTurns)
+        assertEquals((1..14).map { "question $it" }, (first.turns + second.turns).map { it.userMessage.toText() })
+        assertTrue(pending(imported, second.consolidatedThrough!!, timeOf(5)).turns.isEmpty())
+    }
+
+    @Test
+    fun `a later timestamp interleaved with tied messages cannot advance past the remainder`() {
+        val tied = (1..14).flatMap { listOf(user(5, "question $it"), assistant(5)) }
+        val messages = tied.take(6) + user(6) + assistant(6) + tied.drop(6)
+        val first = pending(messages, timeOf(4))
+        val second = pending(messages, first.consolidatedThrough!!)
+        assertEquals(listOf("question 13", "question 14", "user 6"), second.turns.map { it.userMessage.toText() })
+        assertTrue(pending(messages, second.consolidatedThrough!!).turns.isEmpty())
+    }
+
+    @Test
+    fun `tied checkpoint survives removed messages regenerated replies and an unfinished tail`() {
+        val chat = (1..26).flatMap { listOf(user(5, "question $it"), assistant(5)) }.dropLast(1)
+        val first = pending(chat, timeOf(4))
+        val shifted = chat.drop(2)
+        val second = pending(shifted, first.consolidatedThrough!!)
+        assertEquals((13..24).map { "question $it" }, second.turns.map { it.userMessage.toText() })
+        val third = pending(shifted, second.consolidatedThrough!!)
+        assertEquals("question 25", third.turns.single().userMessage.toText())
+        val waiting = checkNotNull(third.consolidatedThrough)
+        assertTrue(pending(shifted, waiting).turns.isEmpty())
+        val finished = pending(shifted + assistant(6), waiting)
+        assertEquals("question 26", finished.turns.single().userMessage.toText())
+        assertTrue(pending(shifted + assistant(7), finished.consolidatedThrough!!).turns.isEmpty())
+    }
+
+    @Test
+    fun `legacy millisecond progress is inclusive`() {
+        val messages = listOf(user(5), assistant(5), user(6), assistant(6))
+        val progress = MemoryProgress.decode(timeOf(5).toString())
+        assertEquals("user 6", pending(messages, progress).turns.single().userMessage.toText())
     }
 
     @Test

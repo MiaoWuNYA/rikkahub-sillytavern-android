@@ -2,8 +2,11 @@ package me.rerere.rikkahub.ui.pages.memory
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -20,6 +23,8 @@ sealed interface MemoryFileState {
 
     data class Loaded(val file: MemoryFile) : MemoryFileState
 }
+
+internal data class MemoryDraftSave(val draft: MemoryFileDraft, val result: MemoryWriteResult? = null)
 
 /**
  * 单个记忆文件的查看与编辑。
@@ -43,25 +48,46 @@ class MemoryFileVM(
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, MemoryFileState.Loading)
 
-    /** 新建文件，路径已被占用时返回 [MemoryWriteResult.Conflict] */
-    fun create(path: String, content: String, onResult: (MemoryWriteResult) -> Unit) {
+    // 页面重建后由新编辑器接收结果，避免已销毁页面的回调直接退出新草稿。
+    private val pendingSave = MutableStateFlow<MemoryDraftSave?>(null)
+    internal val draftSave = pendingSave.asStateFlow()
+
+    internal fun saveDraft(draft: MemoryFileDraft, content: String, base: MemoryFile?) {
+        val target = normalizedPath ?: MemoryFile.normalizePath(draft.path) ?: return
+        if (normalizedPath != null && base?.path != target) return
+        // 新建成功后还有输入：同一路径沿用刚写入的版本，改了路径仍须按新建校验。
+        val version = base?.takeIf { it.path == target }?.version ?: MemoryRepository.NEW_FILE_VERSION
+        val request = MemoryDraftSave(draft)
+        if (!pendingSave.compareAndSet(null, request)) return
+        write(target, content, version) { result -> pendingSave.value = request.copy(result = result) }
+    }
+
+    internal fun consumeSave(save: MemoryDraftSave): Boolean {
+        return save.result != null && pendingSave.compareAndSet(save, null)
+    }
+
+    fun save(content: String, ifVersion: String, onResult: (MemoryWriteResult) -> Unit) {
+        val path = normalizedPath ?: return
+        write(path, content, ifVersion, onResult)
+    }
+
+    private fun write(path: String, content: String, ifVersion: String, onResult: (MemoryWriteResult) -> Unit) {
         viewModelScope.launch {
-            onResult(memoryRepository.writeFile(memoryId, path, content, MemoryRepository.NEW_FILE_VERSION))
+            val result = try {
+                memoryRepository.writeFile(memoryId, path, content, ifVersion = ifVersion)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                MemoryWriteResult.Rejected("保存失败，草稿已保留。请重试。")
+            }
+            onResult(result)
         }
     }
 
-    fun save(content: String, onResult: (MemoryWriteResult) -> Unit) {
+    fun delete(ifVersion: String, onResult: (MemoryWriteResult) -> Unit) {
         val path = normalizedPath ?: return
         viewModelScope.launch {
-            onResult(memoryRepository.writeFile(memoryId, path, content))
-        }
-    }
-
-    fun delete(onDeleted: () -> Unit) {
-        val path = normalizedPath ?: return
-        viewModelScope.launch {
-            memoryRepository.deleteFile(memoryId, path)
-            onDeleted()
+            onResult(memoryRepository.deleteFile(memoryId, path, ifVersion = ifVersion))
         }
     }
 }
