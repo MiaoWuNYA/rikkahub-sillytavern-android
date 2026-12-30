@@ -85,17 +85,11 @@ function toJsrChatMessage(raw, index, includeSwipes = false) {
     const rt = getRuntime();
     const msgVars = (typeof rt.getMessageVariablesAt === 'function')
         ? rt.getMessageVariablesAt(index)
-        : {};
+        : (raw.variables?.[swipeId] ?? {});
 
     if (includeSwipes) {
-        // [BUGFIX F7] MVU 的「切换聊天后重新初始化」会读 `t.swipes_data[o]`
-        // （mvu/bundle.js 里 `let r=(klona)(t.swipes_data[o])`）。
-        // 旧实现只返回 `data`（单条 swipes 的变量），没有 `swipes_data` 这个键 →
-        // `undefined[0]` 抛 `TypeError: Cannot read properties of undefined (reading '0')`，
-        // 被 MVU 的 catch 吞成一条 toast「[MVU]重新初始化失败」，于是每次进软件都弹一次。
-        // 语义对齐 JSR：`swipes_data` = 每个 swipe 各自的变量数组（与 `swipes` 一一对应），
-        // `data` 保留原含义（当前 swipe 的变量）。两者都提供，旧消费方不受影响。
-        const swipesData = swipes.map((_, sIdx) => (sIdx === swipeId ? deepClone(msgVars) : {}));
+        // JSR 按 swipe 下标读取变量；保留旧卡使用的 data 数组别名。
+        const swipesData = swipes.map((_, i) => i === swipeId ? msgVars : (raw.variables?.[i] ?? {}));
         return {
             message_id: index,
             name: String(raw.name ?? ''),
@@ -148,12 +142,62 @@ export function getChatMessages(range = '0-{{lastMessageId}}', options = {}) {
     return result;
 }
 
+// 原生桥只接受整张变量表。以宿主最新值为底，批量校验后只替换指定楼层，
+// 不用可能过期的 panel 快照覆盖其他楼层。回读确认宿主接收，磁盘写入由宿主异步完成。
+function persistSwipeData(messages, chat, bridge) {
+    const changes = new Map();
+    for (const m of messages) {
+        if (m?.swipes_data === undefined) continue;
+        const key = m.message_id !== undefined ? m.message_id : m.id;
+        const index = typeof key === 'number' || (typeof key === 'string' && /^-?\d+$/.test(key)) ? Number(key) : NaN;
+        const id = index < 0 ? chat.length + index : index;
+        const row = chat[id];
+        const values = m.swipes_data;
+        const expectedLen = m.swipes !== undefined
+            ? (Array.isArray(m.swipes) ? m.swipes.length : -1)
+            : (row?.swipes?.length || 1);
+        if (!Number.isInteger(id) || !row || row.__lightweightPlaceholder ||
+            !Array.isArray(values) || expectedLen <= 0 || values.length !== expectedLen ||
+            Array.from(values).some(v => Object.prototype.toString.call(v) !== '[object Object]')) {
+            throw new Error(`Invalid or unsupported swipes_data for message ${id}`);
+        }
+        changes.set(id, values);
+    }
+    if (!changes.size) return;
+    const chatId = window.SillyTavern?.getCurrentChatId?.();
+    if (!chatId || typeof bridge?.getActiveConversationId !== 'function' ||
+        typeof bridge.getMessageVariablesJson !== 'function' || typeof bridge.replaceMessageVariables !== 'function') {
+        throw new Error('swipes_data persistence unavailable');
+    }
+    const checkChat = () => {
+        if (bridge.getActiveConversationId() !== chatId) throw new Error('swipes_data: conversation changed');
+    };
+    checkChat();
+    const table = JSON.parse(bridge.getMessageVariablesJson());
+    if (!Array.isArray(table)) throw new Error('Invalid host message variables');
+    for (const [id, values] of changes) {
+        while (table.length < id) table.push([{}]);
+        table[id] = values;
+    }
+    const payload = JSON.stringify(table);
+    checkChat();
+    if (bridge.replaceMessageVariables(payload, chatId) !== true) throw new Error('Host rejected swipes_data');
+    const saved = JSON.parse(bridge.getMessageVariablesJson());
+    checkChat();
+    if (!Array.isArray(saved)) throw new Error('Invalid swipes_data readback');
+    for (const [id, values] of changes) {
+        if (JSON.stringify(saved[id]) !== JSON.stringify(values)) throw new Error(`swipes_data readback mismatch: ${id}`);
+    }
+    for (const id of changes.keys()) chat[id].variables = saved[id];
+}
+
 export async function setChatMessages(messages, options = {}) {
     if (!Array.isArray(messages) || messages.length === 0) return;
     const rawChat = getRawChatArray();
     const rt = getRuntime();
     const bridge = getBridge();
     const updates = [];
+    persistSwipeData(messages, rawChat, bridge);
 
     for (const m of messages) {
         if (!m || typeof m !== 'object') continue;
@@ -166,7 +210,7 @@ export async function setChatMessages(messages, options = {}) {
         let hasPatch = false;
 
         let effectiveSwipes = Array.isArray(existing.swipes) ? existing.swipes.slice() : [String(existing.mes ?? '')];
-        if (id === 0 && effectiveSwipes.length <= 1) {
+        if (id === 0 && effectiveSwipes.length <= 1 && m.swipes_data === undefined) {
             const ctx = window.SillyTavern && window.SillyTavern.getContext ? window.SillyTavern.getContext() : null;
             const charObj = ctx && Array.isArray(ctx.characters) ? ctx.characters[ctx.characterId || 0] : null;
             const altGreetings = charObj && charObj.data && Array.isArray(charObj.data.alternate_greetings)
@@ -228,7 +272,7 @@ export async function setChatMessages(messages, options = {}) {
             hasPatch = true;
         }
 
-        if (m.data !== undefined && typeof rt.setMessageVariablesAt === 'function') {
+        if (m.swipes_data === undefined && m.data !== undefined && typeof rt.setMessageVariablesAt === 'function') {
             const sId = typeof patch.swipe_id === 'number'
                 ? patch.swipe_id
                 : (typeof existing.swipe_id === 'number' ? existing.swipe_id : 0);
@@ -236,19 +280,6 @@ export async function setChatMessages(messages, options = {}) {
             if (dataPayload && typeof dataPayload === 'object') {
                 rt.setMessageVariablesAt(id, dataPayload);
             }
-        }
-
-        // [诊断 F7] MVU 的 initvar 会写 `swipes_data`（多 swipe 各自的变量数组），
-        // 但本 shim 的写路径目前只认 `data`（单 swipe），也没有 `rt.setMessageVariablesAt`。
-        // 这里**不擅自改写**（整份 messageVars 覆写有数据风险），只把它显式记进日志，
-        // 避免「调用方以为写成功了、实际被静默丢弃」这种最难查的失败。
-        if (m.swipes_data !== undefined && !hasPatch) {
-            try {
-                console.warn(
-                    '[chat-shims] setChatMessages: swipes_data 未被写入（写路径暂不支持多 swipe 变量）' +
-                    ' message_id=' + id + ' swipes=' + (Array.isArray(m.swipes_data) ? m.swipes_data.length : '?'),
-                );
-            } catch (_e) { /* noop */ }
         }
 
         if (hasPatch) {
@@ -287,7 +318,7 @@ export async function setChatMessage(field_values, message_id = 0, options = {})
     }
     if (!field_values || typeof field_values !== 'object') return;
     const text = field_values.message !== undefined ? field_values.message : field_values.mes;
-    const hasData = field_values.data !== undefined;
+    const hasData = field_values.data !== undefined || field_values.swipes_data !== undefined;
     const hasSwipe = typeof field_values.swipe_id === 'number' || Array.isArray(field_values.swipes);
     const hasMeta = typeof field_values.is_hidden === 'boolean' ||
         typeof field_values.is_system === 'boolean' ||

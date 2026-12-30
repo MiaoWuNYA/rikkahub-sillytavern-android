@@ -132,9 +132,12 @@ export async function getLorebookEntries(lorebook, option = {}) {
         const data = await ctx.loadWorldInfo(lorebook);
         if (!data || !data.entries) return [];
 
-        let entries = Object.entries(data.entries).map(([uid, entry]) =>
-            toLorebookEntry(Number(uid), entry)
-        );
+        // 旧版 Lorebook API 的 comment 供 MVU 识别 [initvar]，不改变 Worldbook 的写回结构。
+        let entries = Object.entries(data.entries).map(([uid, entry]) => {
+            const item = toLorebookEntry(Number(uid), entry);
+            item.comment = entry.comment ?? entry.name ?? '';
+            return item;
+        });
 
         // 过滤
         if (option.filter && option.filter !== 'none') {

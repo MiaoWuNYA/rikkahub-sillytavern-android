@@ -108,11 +108,9 @@
     speaking: false,
     ttsAvailable: true,
   };
-  var variables = loadVariables();
-  // 除 local/global/message 外的变量域（character/preset/script/extension…），按名字独立存放
-  var extraVariables = {};
+  // 页面只缓存原生下发的当前会话及全局变量。其他域按需同步读取。
+  var variables = {};
   var globalVariables = {};
-  var messageVariables = {};
   // 外壳版本：setLibs 或 cardStyle 变化时自增，用来把已装配的卡片按新外壳重装一次
   var shellVersion = 0;
   // 生成状态由原生权威下发；streamId 只负责指出是哪一条在生成
@@ -507,34 +505,6 @@
     followBottom();
   }, false);
 
-  // —— 变量域 ——
-  function loadVariables() {
-    try {
-      var raw = localStorage.getItem('rikka.card.vars.local');
-      return raw ? JSON.parse(raw) : {};
-    } catch (e) { return {}; }
-  }
-
-  function saveVariables() {
-    try { localStorage.setItem('rikka.card.vars.local', JSON.stringify(variables)); } catch (e) { /* 忽略 */ }
-    requestNative('setVariables', JSON.stringify({ scope: 'local', vars: variables }));
-  }
-
-  function pushVarsToCards() {
-    var frames = document.querySelectorAll('iframe');
-    var scopes = { local: variables, global: globalVariables, message: messageVariables };
-    Object.keys(extraVariables).forEach(function (k) { scopes[k] = extraVariables[k]; });
-    Object.keys(scopes).forEach(function (scope) {
-      var json = JSON.stringify(scopes[scope] || {});
-      for (var i = 0; i < frames.length; i++) {
-        try {
-          var fn = frames[i].contentWindow && frames[i].contentWindow.__rikkaSetVars;
-          if (fn) fn(scope, json);
-        } catch (e) { /* 跨域忽略 */ }
-      }
-    });
-  }
-
   // 页面侧宏补全：兜底用，权威实现仍在后端引擎
   function expandMacros(text) {
     var macros = state.macros || {};
@@ -703,37 +673,44 @@
     '  };',
     '  window.__rikkaResolve = function(id, value){ var f = pending[id]; if (f) { pending[id] = null; f(value); } };',
     '  var parentApi = function(){ try { return window.parent && window.parent.TavernHelper; } catch (e) { return null; } };',
+    '  function cardScope(option){',
+    '    var type = typeof option === "string" ? option : option && option.type;',
+    '    if (String(type).toLowerCase() === "message" && option.message_id == null) return {type:"message", message_id:MID};',
+    '    return option;',
+    '  }',
     '  var api = {',
     '    getMessageId: function(){ return MID; },',
     '    getVariables: function(option){',
-    '      var p = parentApi(); if (p && p.getVariables) return p.getVariables(option);',
-    '      return call("getVariables", typeof option === "string" ? option : JSON.stringify(option || {}));',
+    '      var p = parentApi(); return p && p.getVariables ? p.getVariables(cardScope(option)) : {};',
     '    },',
     '    setVariables: function(vars, option){',
-    '      var p = parentApi(); if (p && p.replaceVariables) return p.replaceVariables(vars, option);',
-    '      var v = vars;',
-    '      if (typeof v === "string") { try { v = JSON.parse(v); } catch (e) { v = {}; } }',
-    '      return call("setVariables", JSON.stringify({scope: option || "local", vars: v || {}}));',
+    '      var p = parentApi(); return p && p.replaceVariables ? p.replaceVariables(vars, cardScope(option)) : false;',
     '    },',
     '    replaceVariables: function(vars, option){ return api.setVariables(vars, option); },',
+    '    getVariable: function(key, option){',
+    '      var p = parentApi(); if (p && p.getVariable) return p.getVariable(key, cardScope(option));',
+    '    },',
+    '    setVariable: function(key, value, option){',
+    '      var p = parentApi(); return p && p.setVariable ? p.setVariable(key, value, cardScope(option)) : false;',
+    '    },',
     '    insertOrAssignVariables: function(vars, option){',
-    '      var p = parentApi(); if (p && p.insertOrAssignVariables) return p.insertOrAssignVariables(vars, option);',
+    '      var p = parentApi(); if (p && p.insertOrAssignVariables) return p.insertOrAssignVariables(vars, cardScope(option));',
     '      return undefined;',
     '    },',
     '    insertVariables: function(vars, option){',
-    '      var p = parentApi(); if (p && p.insertVariables) return p.insertVariables(vars, option);',
+    '      var p = parentApi(); if (p && p.insertVariables) return p.insertVariables(vars, cardScope(option));',
     '      return undefined;',
     '    },',
     '    updateVariablesWith: function(updater, option){',
-    '      var p = parentApi(); if (p && p.updateVariablesWith) return p.updateVariablesWith(updater, option);',
+    '      var p = parentApi(); if (p && p.updateVariablesWith) return p.updateVariablesWith(updater, cardScope(option));',
     '      return undefined;',
     '    },',
     '    deleteVariable: function(path, option){',
-    '      var p = parentApi(); if (p && p.deleteVariable) return p.deleteVariable(path, option);',
+    '      var p = parentApi(); if (p && p.deleteVariable) return p.deleteVariable(path, cardScope(option));',
     '      return undefined;',
     '    },',
     '    registerVariableSchema: function(schema, option){',
-    '      var p = parentApi(); if (p && p.registerVariableSchema) return p.registerVariableSchema(schema, option);',
+    '      var p = parentApi(); if (p && p.registerVariableSchema) return p.registerVariableSchema(schema, cardScope(option));',
     '    },',
     '    registerMacroLike: function(regex, replace){',
     '      var p = parentApi(); if (p && p.registerMacroLike) return p.registerMacroLike(regex, replace);',
@@ -859,9 +836,6 @@
     '      var detail = typeof argsJson === "string" ? JSON.parse(argsJson) : argsJson;',
     '      window.dispatchEvent(new CustomEvent("rikka:" + name, {detail: detail}));',
     '    } catch (e) {}',
-    '  };',
-    '  window.__rikkaSetVars = function(scope, json){',
-    '    try { localStorage.setItem("rikka.card.vars." + scope, json); } catch(e){}',
     '  };',
     '})();'
   ].join('\n');
@@ -1175,7 +1149,7 @@
   function expandVariableMacros(text) {
     if (text.indexOf('_variable::') < 0) return text;
     return text.replace(VARIABLE_MACRO_RE, function (full, mode, kind, quoted, path) {
-      var scope = kind === 'chat' ? 'local' : kind;
+      var scope = optionScope(kind);
       var value = deepGet(scopeStore(scope) || {}, String(path).trim());
       if (value === undefined) return full;
       var clean = stripDollar(value);
@@ -2176,44 +2150,54 @@
     if (iframeAlias) emitPageEvent(iframeAlias, args);
   }
 
-  function normScope(scope) {
-    var s = String(scope == null ? '' : scope).toLowerCase();
-    if (s === '' || s === 'chat' || s === 'local') return 'local';
-    return s;
-  }
-
-  // 酒馆助手 VariableOption：{type, message_id?, script_id?, extension_id?}
+  // 先将可见楼层解析成稳定的消息 ID，异步 updater 完成时也不能改写另一条消息。
   function optionScope(option) {
-    if (option && typeof option === 'object') {
-      var s = normScope(option.type);
-      if (s === 'script' && option.script_id) return 'script:' + option.script_id;
-      if (s === 'extension' && option.extension_id) return 'extension:' + option.extension_id;
-      return s;
+    if (option != null && typeof option !== 'string' && (typeof option !== 'object' || Array.isArray(option))) return null;
+    var opt = option && typeof option === 'object' ? option : {};
+    var type = typeof option === 'string' ? option : opt.type;
+    if (type == null) return Object.keys(opt).length ? null : 'local';
+    if (typeof type !== 'string') return null;
+    var s = type.toLowerCase();
+    if (s === 'chat' || s === 'local') return 'local';
+    if (s === 'message') {
+      var id = opt.message_id;
+      if (id == null || id === 'latest') id = -1;
+      var msg;
+      if ((typeof id === 'string' || typeof id === 'number') && /^-?\d+$/.test(String(id))) {
+        var index = Number(id);
+        msg = state.messages[index < 0 ? state.messages.length + index : index];
+      } else if (typeof id === 'string') {
+        msg = messageById(id);
+      }
+      return msg && msg.id != null ? 'message:' + msg.id : null;
     }
-    return normScope(option);
+    if (s === 'script' && opt.script_id != null) return 'script:' + opt.script_id;
+    if (s === 'extension' && opt.extension_id != null) return 'extension:' + opt.extension_id;
+    if (/^(script|extension):/.test(type)) return type;
+    return /^(global|character|preset|script|extension)$/.test(s) ? s : null;
   }
 
   function scopeStore(scope) {
-    var s = normScope(scope);
-    if (s === 'global') return globalVariables;
-    if (s === 'message') return messageVariables;
-    if (s === 'local') return variables;
-    return extraVariables[s] || {};
+    if (!scope) return {};
+    if (scope === 'global') return globalVariables;
+    if (scope === 'local') return variables;
+    return syncCall('getVariables', scope) || {};
   }
 
-  function applyScope(scope, obj) {
-    var s = normScope(scope);
-    var next = obj && typeof obj === 'object' ? obj : {};
-    if (s === 'global') globalVariables = next;
-    else if (s === 'message') messageVariables = next;
-    else if (s === 'local') {
-      variables = next;
-      try { localStorage.setItem('rikka.card.vars.local', JSON.stringify(variables)); } catch (e) { /* 忽略 */ }
-    } else {
-      extraVariables[s] = next;
-    }
-    pushVarsToCards();
-    requestNative('setVariables', JSON.stringify({ scope: s, vars: next }));
+  // 变更通知可能还在 Compose 队列中。局部编辑基于原生最新副本，读取失败则不覆盖。
+  function readForEdit(scope) {
+    return scope ? syncCall('getVariables', scope) : null;
+  }
+
+  function applyScope(scope, obj, base) {
+    if (!scope || !obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+    var payload = JSON.stringify({ scope: scope, vars: obj, base: base });
+    if (syncCall('setVariables', payload) !== true) return false;
+    var saved = base ? readForEdit(scope) : JSON.parse(payload).vars;
+    if (!saved) return false;
+    if (scope === 'global') globalVariables = JSON.parse(JSON.stringify(saved));
+    if (scope === 'local') variables = JSON.parse(JSON.stringify(saved));
+    return saved;
   }
 
   // —— 点路径读写（对齐 lodash 的 "a.b.c" 语义）——
@@ -2359,58 +2343,59 @@
       return JSON.parse(JSON.stringify(store));
     },
     replaceVariables: function (vars, option) {
-      applyScope(optionScope(option), vars);
-      return JSON.parse(JSON.stringify(vars || {}));
+      if (!applyScope(optionScope(option), vars)) return false;
+      return JSON.parse(JSON.stringify(vars));
     },
     updateVariablesWith: function (updater, option) {
       var scope = optionScope(option);
-      var current = scopeStore(scope) || {};
-      var result = typeof updater === 'function' ? updater(JSON.parse(JSON.stringify(current))) : current;
+      var current = readForEdit(scope);
+      if (!current || typeof updater !== 'function') return false;
+      var result = updater(JSON.parse(JSON.stringify(current)));
       if (result && typeof result.then === 'function') {
-        return result.then(function (next) { applyScope(scope, next); return next; });
+        return result.then(function (next) { return applyScope(scope, next, current); });
       }
-      applyScope(scope, result);
-      return result;
+      return applyScope(scope, result, current);
     },
     insertOrAssignVariables: function (vars, option) {
       var scope = optionScope(option);
-      var store = scopeStore(scope) || {};
-      var next = {};
-      Object.keys(store).forEach(function (k) { next[k] = store[k]; });
+      var base = readForEdit(scope);
+      if (!base) return false;
+      var next = JSON.parse(JSON.stringify(base));
       Object.keys(vars || {}).forEach(function (k) { next[k] = vars[k]; });
-      applyScope(scope, next);
-      return JSON.parse(JSON.stringify(next));
+      return applyScope(scope, next, base);
     },
     insertVariables: function (vars, option) {
       var scope = optionScope(option);
-      var store = scopeStore(scope) || {};
-      var next = {};
-      Object.keys(store).forEach(function (k) { next[k] = store[k]; });
+      var base = readForEdit(scope);
+      if (!base) return false;
+      var next = JSON.parse(JSON.stringify(base));
       Object.keys(vars || {}).forEach(function (k) {
         if (!Object.prototype.hasOwnProperty.call(next, k)) next[k] = vars[k];
       });
-      applyScope(scope, next);
-      return JSON.parse(JSON.stringify(next));
+      return applyScope(scope, next, base);
     },
     // 卡片桥沿用 setVariables 这个叫法，语义与 replaceVariables 相同
-    setVariables: function (vars, option) { applyScope(optionScope(option), vars); return true; },
+    setVariables: function (vars, option) { return !!applyScope(optionScope(option), vars); },
     getVariable: function (key, option) {
       var store = scopeStore(optionScope(option)) || {};
       return deepGet(store, key);
     },
     setVariable: function (key, value, option) {
       var scope = optionScope(option);
-      var next = JSON.parse(JSON.stringify(scopeStore(scope) || {}));
+      var base = readForEdit(scope);
+      if (!base) return false;
+      var next = JSON.parse(JSON.stringify(base));
       deepSet(next, key, value);
-      applyScope(scope, next);
-      return true;
+      return !!applyScope(scope, next, base);
     },
     deleteVariable: function (path, option) {
       var scope = optionScope(option);
-      var next = JSON.parse(JSON.stringify(scopeStore(scope) || {}));
+      var base = readForEdit(scope);
+      if (!base) return false;
+      var next = JSON.parse(JSON.stringify(base));
       var occurred = deepUnset(next, path);
-      applyScope(scope, next);
-      return { variables: next, delete_occurred: occurred };
+      var saved = applyScope(scope, next, base);
+      return saved ? { variables: saved, delete_occurred: occurred } : false;
     },
     registerVariableSchema: function (schema, option) {
       variableSchemas[optionScope(option)] = schema;
@@ -2888,18 +2873,11 @@
       schedule(paintSpeakButtons);
     },
 
-    // 原生下发的变量域快照（local / global / message）
+    // 全量替换，空快照也清空缓存；初始化和变更通知均不回写。
     setVariables: function (json) {
       var payload = parse(json) || {};
-      Object.keys(payload).forEach(function (scope) {
-        var s = normScope(scope);
-        var vars = payload[scope] || {};
-        if (s === 'local') variables = vars;
-        else if (s === 'global') globalVariables = vars;
-        else if (s === 'message') messageVariables = vars;
-        else extraVariables[s] = vars;
-      });
-      pushVarsToCards();
+      variables = payload.local || payload.chat || {};
+      globalVariables = payload.global || {};
     },
 
     // 原生回填：桥的 __rikkaResolve 与 compat.js 的 __rikkaNetResolve 两条通道都要喂（含本窗口）

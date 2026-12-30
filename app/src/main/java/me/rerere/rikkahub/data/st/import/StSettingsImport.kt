@@ -22,7 +22,7 @@ import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.AssistantRegex
 import me.rerere.rikkahub.data.model.RegexGroup
 import me.rerere.rikkahub.data.model.RegexGroupSource
-import me.rerere.rikkahub.data.st.preset.TavernVariableStoreCompat
+import me.rerere.rikkahub.data.st.runtime.TavernVariableStore
 
 /**
  * [v236 C3] ST settings.json 导入器：power_user / oai_settings / extension_settings
@@ -66,6 +66,9 @@ internal val ST_SETTINGS_SECTIONS = setOf(
     "extension_settings",
     "world_info_settings",
 )
+
+// 在应用其他设置前拒绝超限数据。
+private const val MAX_IMPORTED_GLOBALS = TavernVariableStore.MAX_KEYS_PER_SCOPE
 
 /** 显示类补丁（null = 本次 settings.json 未提供该字段，落库时保持宿主现值）。 */
 data class StDisplayPatch(
@@ -119,8 +122,8 @@ data class StSettingsMapResult(
  * 让调用方（与文档）能如实登记剩余面，而不是静默丢弃。
  */
 internal fun mapStSettings(json: String): StSettingsMapResult {
-    val root = runCatching { StSettingsJson.parseToJsonElement(json) as? JsonObject }.getOrNull()
-        ?: return StSettingsMapResult(StSettingsPatch(), emptyList(), emptyList(), emptyList())
+    val root = StSettingsJson.parseToJsonElement(json)
+    require(root is JsonObject) { "settings.json 顶层必须是 JSON 对象" }
 
     val mapped = linkedSetOf<String>()
     val unmapped = linkedSetOf<String>()
@@ -167,11 +170,11 @@ internal fun mapStSettings(json: String): StSettingsMapResult {
                 produced += "regex"
             }
         }
-        ext.obj("variables")?.let { vars ->
-            (vars["global"] as? JsonObject)?.let {
-                globals = it
-                produced += "variables"
-            }
+        ext.obj("variables")?.get("global")?.let { global ->
+            require(global is JsonObject) { "extension_settings.variables.global 必须是 JSON 对象" }
+            require(global.size <= MAX_IMPORTED_GLOBALS) { "全局变量不能超过 $MAX_IMPORTED_GLOBALS 个" }
+            globals = global
+            produced += "variables"
         }
         ext.obj("note")?.str("default")?.let {
             authorNote = it
@@ -388,16 +391,21 @@ private fun stRegexArray(regexes: List<AssistantRegex>): JsonArray = buildJsonAr
  * settings.json 落库器：把 [mapStSettings] 的补丁写进宿主 datastore。
  *
  * - Settings 字段：`SettingsStore.update { applyStSettingsPatch(it, patch) }`（唯一全量写入口，事件差分自动生效）；
- * - 全局变量：`TavernVariableStore.replaceGlobal`（对齐 ST `extension_settings.variables.global`，落 vars.json）。
+ * - 全局变量：由运行时统一替换并落盘。失败时向上抛出，由归档导入器计入错误数。
  *
  * 已知落盘缺口（登记在 notes）：`Settings.tavernExtensionSettings` / `tavernThirdPartyDisabled`
  * 在本地 PreferencesStore.update 里没有对应 key（仅随 S3/WebDAV 整体序列化），重启会丢；
  * 修复需改 `data/datastore/PreferencesStore.kt`（本轮作用域外）。
  */
-class StSettingsImporter(
-    private val context: Context,
-    private val settingsStore: SettingsStore,
+class StSettingsImporter internal constructor(
+    private val applySettings: suspend (StSettingsPatch) -> Unit,
+    private val initializeVariables: () -> Unit,
 ) {
+    constructor(context: Context, settingsStore: SettingsStore) : this(
+        applySettings = { patch -> settingsStore.update { applyStSettingsPatch(it, patch) } },
+        initializeVariables = { TavernVariableStore.ensureInitialized(context) },
+    )
+
     data class Summary(
         val mappedFields: Int,
         val unmappedFields: Int,
@@ -410,10 +418,11 @@ class StSettingsImporter(
 
     suspend fun import(json: String): Summary = withContext(Dispatchers.IO) {
         val result = mapStSettings(json)
-        settingsStore.update { current -> applyStSettingsPatch(current, result.patch) }
+        if (result.patch.globalVariables != null) initializeVariables()
+        applySettings(result.patch)
         result.patch.globalVariables?.let { globals ->
-            runCatching { TavernVariableStoreCompat.ensureInitialized(context) }
-            TavernVariableStoreCompat.replaceGlobal(globals)
+            TavernVariableStore.replaceGlobal(globals)
+            TavernVariableStore.flushForBackup()
         }
         Summary(
             mappedFields = result.mappedPaths.size,

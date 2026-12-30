@@ -488,6 +488,7 @@ private fun ChatPageContent(
     LaunchedEffect(tavernRuntimeEnabled, conversation.id, assistant.id) {
         if (!tavernRuntimeEnabled) return@LaunchedEffect
         val appContext = context.applicationContext
+        val runtimeChatId = conversation.id.toString()
         TavernRuntimeManager.ensureStarted(appContext)
         TavernRuntimeManager.setActiveAssistantId(assistant.id.toString())
         TavernRuntimeManager.activeAssistantSupplier = {
@@ -496,7 +497,7 @@ private fun ChatPageContent(
         TavernRuntimeManager.chatJsonSupplier = {
             buildTavernChatJson(vm.conversation.value, vm.latestSettingsSnapshot())
         }
-        TavernRuntimeManager.chatUpdater = { json -> vm.applyRuntimeChatUpdates(json) }
+        TavernRuntimeManager.chatUpdater = { id, json -> id == runtimeChatId && vm.applyRuntimeChatUpdates(json) }
         TavernRuntimeManager.tavernScriptsSupplier = {
             buildTavernScriptsJson(vm.assistant.value, vm.latestSettingsSnapshot())
         }
@@ -532,8 +533,8 @@ private fun ChatPageContent(
         TavernRuntimeManager.lorebookRebinder = { scopeName, namesJson ->
             vm.rebindLorebooks(scopeName, namesJson)
         }
-        TavernRuntimeManager.chatInserter = { json -> vm.insertRuntimeChatMessages(json) }
-        TavernRuntimeManager.chatDeleter = { idsJson -> vm.deleteRuntimeChatMessages(idsJson) }
+        TavernRuntimeManager.chatInserter = { id, json -> id == runtimeChatId && vm.insertRuntimeChatMessages(json) }
+        TavernRuntimeManager.chatDeleter = { id, json -> id == runtimeChatId && vm.deleteRuntimeChatMessages(json) }
         TavernRuntimeManager.chatSaver = {
             vm.saveConversationAsync()
             true

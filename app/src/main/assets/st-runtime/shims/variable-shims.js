@@ -22,7 +22,7 @@ function resolveScopeKey(option) {
         return 'char:' + String(cid);
     }
     if (t === 'preset') {
-        const pid = option.preset_id ?? option.preset_name ?? option.preset ?? 'default';
+        const pid = option.preset_id ?? option.preset_name ?? option.preset ?? ctx.presetId ?? ctx.presetName ?? 'default';
         return 'preset:' + String(pid);
     }
     if (t === 'script') {
@@ -127,6 +127,9 @@ export function getAllVariables() {
     let result = _({});
     result = result.assign(
         get_variables_without_clone({ type: 'global' }),
+        get_variables_without_clone({ type: 'preset' }),
+        get_variables_without_clone({ type: 'character' }),
+        get_variables_without_clone({ type: 'script' }),
         get_variables_without_clone({ type: 'chat' }),
     );
     return deepClone(result.value());
@@ -166,8 +169,7 @@ export function replaceVariables(variables, option = { type: 'chat' }) {
                 );
             }
             _.set(chatMessage, ['variables', _.get(chatMessage, 'swipe_id', 0)], variables);
-            // debounced save
-            _debouncedSaveChat();
+            if (ctx.saveChat) ctx.saveChat();
             break;
         }
         case 'chat': {
@@ -197,22 +199,19 @@ export function replaceVariables(variables, option = { type: 'chat' }) {
     }
 }
 
-// [FIX M2] debounced save — 每次调用时重新获取 ctx，避免 stale closure
-let _saveChatTimer = null;
-function _debouncedSaveChat() {
-    if (_saveChatTimer) clearTimeout(_saveChatTimer);
-    _saveChatTimer = setTimeout(() => {
-        _saveChatTimer = null;
-        const freshCtx = getCtx();
-        if (freshCtx.saveChat) freshCtx.saveChat();
-    }, 1000);
-}
-
 export function updateVariablesWith(updater, option = { type: 'chat' }) {
+    const scopedToChat = option.type === 'chat' || option.type === 'message';
+    const chatId = scopedToChat && getCtx().chatId;
     const variables = getVariables(option);
     const result = updater(variables);
     if (result && typeof result.then === 'function') {
+        const checkSnapshot = scopedToChat || option.type === 'global';
+        const before = checkSnapshot && JSON.stringify(get_variables_without_clone(option));
         return result.then(r => {
+            if (scopedToChat && getCtx().chatId !== chatId) throw new Error('updateVariablesWith: conversation changed');
+            if (checkSnapshot && JSON.stringify(get_variables_without_clone(option)) !== before) {
+                throw new Error('updateVariablesWith: variables changed');
+            }
             replaceVariables(r, option);
             return r;
         });

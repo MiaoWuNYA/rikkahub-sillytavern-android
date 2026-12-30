@@ -1,12 +1,14 @@
 package me.rerere.rikkahub.ui.components.ai
 
 import android.content.Context
+import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.st.runtime.TavernVariableStore
 
 /**
  * 变量斜杠命令操作（对齐酒馆官方 variables.js 的变量家族语义）。
- * 仅本对话级：以 conversationId 为作用域，跨对话隔离。
+ * 聊天页以 conversationId 为作用域；脚本的全局命令使用 null。
  */
 enum class SlashVarOp {
     SET,
@@ -18,21 +20,60 @@ enum class SlashVarOp {
     LIST,
 }
 
-/**
- * 应用变量命令到 Settings 快照。
- *
- * context 仅用于结果文案的本地化，可为 null（纯 JVM 单元测试环境），
- * 此时回退到内置中文文案。
- *
- * @return (新 Settings, 结果文本)。未发生写入时返回原 Settings。
- * 语义对齐官方：
- *  - set：写入变量，返回 "name = value"
- *  - get：读取变量，未设置返回 "（未设置）"
- *  - add：数值相加，非数值拼接（与宏引擎 SettingsMacroVars.add 一致）
- *  - inc/dec：数值 +1/-1，非数值按 0 起算
- *  - flush：删除变量
- *  - list：列出本对话变量
- */
+internal const val PICK_REROLL_SEED = "__pick_reroll_seed"
+
+/** 输入框和脚本桥可能同时重掷，串行更新宏引擎读取的数字种子。 */
+@Synchronized
+internal fun rerollPick(context: Context?, chatKey: String, seedArg: String): String {
+    context?.let { TavernVariableStore.ensureInitialized(it) }
+    val next = seedArg.trim().toLongOrNull()
+        ?: ((TavernVariableStore.macroGet(chatKey, PICK_REROLL_SEED)?.toLongOrNull() ?: 0L) + 1L)
+    return next.toString().also { TavernVariableStore.macroSet(chatKey, PICK_REROLL_SEED, it) }
+}
+
+private fun Context?.slashString(id: Int, vararg args: Any): String = this?.getString(id, *args) ?: when (id) {
+    R.string.slash_var_unset -> "（未设置）"
+    R.string.slash_var_deleted -> "已删除 ${args.getOrNull(0) ?: ""}"
+    R.string.slash_var_empty -> "（暂无变量）"
+    R.string.slash_var_list_prefix -> "本对话: "
+    R.string.slash_field_sep -> "、"
+    else -> ""
+}
+
+/** 运行时直接使用宏的原子操作，避免将 JSON 变量树转成字符串快照再写回。 */
+internal fun applyMacroVarSlash(
+    context: Context?,
+    op: SlashVarOp,
+    name: String,
+    value: String,
+    chatKey: String?,
+): String {
+    context?.let { TavernVariableStore.ensureInitialized(it) }
+    return when (op) {
+        SlashVarOp.SET -> {
+            TavernVariableStore.macroSet(chatKey, name, value)
+            "$name = $value"
+        }
+        SlashVarOp.GET -> TavernVariableStore.macroGet(chatKey, name) ?: context.slashString(R.string.slash_var_unset)
+        SlashVarOp.ADD -> TavernVariableStore.macroAdd(chatKey, name, value)
+        SlashVarOp.INC -> TavernVariableStore.macroInc(chatKey, name)
+        SlashVarOp.DEC -> TavernVariableStore.macroDec(chatKey, name)
+        SlashVarOp.FLUSH -> {
+            TavernVariableStore.macroDelete(chatKey, name)
+            context.slashString(R.string.slash_var_deleted, name)
+        }
+        SlashVarOp.LIST -> {
+            val vars = if (chatKey == null) TavernVariableStore.getGlobal() else TavernVariableStore.getChat(chatKey)
+            if (vars.isEmpty()) return context.slashString(R.string.slash_var_empty)
+            val prefix = if (chatKey == null) "全局: " else context.slashString(R.string.slash_var_list_prefix)
+            prefix + vars.entries.joinToString(context.slashString(R.string.slash_field_sep)) { (key, element) ->
+                "$key=${(element as? JsonPrimitive)?.content ?: element.toString()}"
+            }
+        }
+    }
+}
+
+/** 兼容旧的纯函数调用；仅操作传入的快照，GET/LIST 返回原实例。 */
 fun applyMacroVarSlash(
     context: Context?,
     settings: Settings,
@@ -48,22 +89,13 @@ fun applyMacroVarSlash(
 
     fun store(): MutableMap<String, String> = chat
 
-    fun str(id: Int, vararg args: Any): String = context?.getString(id, *args) ?: when (id) {
-        R.string.slash_var_unset -> "（未设置）"
-        R.string.slash_var_deleted -> "已删除 ${args.getOrNull(0) ?: ""}"
-        R.string.slash_var_empty -> "（暂无变量）"
-        R.string.slash_var_list_prefix -> "本对话: "
-        R.string.slash_field_sep -> "、"
-        else -> ""
-    }
-
     val result = when (op) {
         SlashVarOp.SET -> {
             store()[name] = value
             "$name = $value"
         }
 
-        SlashVarOp.GET -> current() ?: str(R.string.slash_var_unset)
+        SlashVarOp.GET -> current() ?: context.slashString(R.string.slash_var_unset)
 
         SlashVarOp.ADD -> {
             // 官方 Number() 语义：小数也按数值相加（10.5+1.5=12），结果整数时去掉 .0
@@ -95,14 +127,14 @@ fun applyMacroVarSlash(
 
         SlashVarOp.FLUSH -> {
             store().remove(name)
-            str(R.string.slash_var_deleted, name)
+            context.slashString(R.string.slash_var_deleted, name)
         }
 
         SlashVarOp.LIST -> {
             if (chat.isEmpty()) {
-                str(R.string.slash_var_empty)
+                context.slashString(R.string.slash_var_empty)
             } else {
-                str(R.string.slash_var_list_prefix) + chat.entries.joinToString(str(R.string.slash_field_sep)) { "${it.key}=${it.value}" }
+                context.slashString(R.string.slash_var_list_prefix) + chat.entries.joinToString(context.slashString(R.string.slash_field_sep)) { "${it.key}=${it.value}" }
             }
         }
     }

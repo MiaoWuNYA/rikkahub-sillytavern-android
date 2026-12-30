@@ -915,6 +915,8 @@ const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
 // 聊天内容指纹（diff 出被 JS 侧修改过的楼层；JSR setChatMessages / MVU saveChat 写路径）
 let chatFingerprintParts = [];
+let messageVarParts = [];
+let chatVarsBase = null, globalVarsBase = null;
 let lastPullChatAt = 0;
 
 function invalidateChatCache() {
@@ -964,8 +966,12 @@ function pullMetadata() {
     let obj = null;
     try { obj = JSON.parse(callBridge('getChatMetadataJson') || '{}'); } catch (_e) { obj = null; }
     if (!obj || typeof obj !== 'object') obj = {};
+    // 会话 ID 和变量由同一次桥调用返回，不能在拉取结束后再按当前焦点补 ID。
+    state.chatId = typeof obj.conversationId === 'string' ? obj.conversationId : '';
+    delete obj.conversationId;
     if (!obj.variables || typeof obj.variables !== 'object' || Array.isArray(obj.variables)) obj.variables = {};
     state.chatMetadata = obj;
+    chatVarsBase = state.chatId ? JSON.stringify(obj.variables) : null;
 }
 
 function pullSettings() {
@@ -973,7 +979,9 @@ function pullSettings() {
     try { obj = JSON.parse(callBridge('getSettingsJson') || '{}'); } catch (_e) { obj = null; }
     if (!obj || typeof obj !== 'object') obj = {};
     if (!obj.variables || typeof obj.variables !== 'object' || Array.isArray(obj.variables)) obj.variables = {};
-    if (!obj.variables.global || typeof obj.variables.global !== 'object' || Array.isArray(obj.variables.global)) obj.variables.global = {};
+    const global = obj.variables.global;
+    globalVarsBase = global && typeof global === 'object' && !Array.isArray(global) ? JSON.stringify(global) : null;
+    if (globalVarsBase === null) obj.variables.global = {};
     state.extensionSettings = obj;
     if (!state.thirdPartySettings || typeof state.thirdPartySettings !== 'object' || Array.isArray(state.thirdPartySettings)) {
         state.thirdPartySettings = {};
@@ -1029,9 +1037,7 @@ function pullThirdPartySettings(force) {
     if (!Array.isArray(obj.character_allowed_regex)) obj.character_allowed_regex = [];
     if (!obj.preset_allowed_regex || typeof obj.preset_allowed_regex !== 'object' || Array.isArray(obj.preset_allowed_regex)) obj.preset_allowed_regex = {};
     ensureStStateShapes();
-    if (obj.variables && obj.variables.global && typeof obj.variables.global === 'object' && !Array.isArray(obj.variables.global)) {
-        Object.assign(state.extensionSettings.variables.global, obj.variables.global);
-    }
+    // 旧扩展设置可能包含过期的 variables 副本；只信任变量存储。
     obj.variables = state.extensionSettings.variables;
     if (!obj.note || typeof obj.note !== 'object' || Array.isArray(obj.note)) {
         obj.note = {
@@ -1135,9 +1141,8 @@ function refreshForPanelMode() {
     pullSettings();
     pullThirdPartySettings(false);
     pullCharacter();
-    const cid = callBridge('getActiveConversationId');
-    if (typeof cid === 'string') state.chatId = cid;
     syncMessageVariablesOnly();
+    rebuildChatFingerprint();
     ensureStStateShapes();
     try { window.dispatchEvent(new Event('rikka-st-refresh')); } catch (_e) { /* noop */ }
 }
@@ -1149,13 +1154,11 @@ function refreshSettings() {
 
 function refreshAll() {
     invalidateChatCache();
-    pullChat(true);
     pullMetadata();
+    pullChat(true);
     pullSettings();
     pullThirdPartySettings(false);
     pullCharacter();
-    const cid = callBridge('getActiveConversationId');
-    if (typeof cid === 'string') state.chatId = cid;
     // [v215] 刷新后保证 ST 契约形状（ST-PT / JSR 全局变量读写依赖）
     ensureStStateShapes();
     // 通知 st-compat shim 重新快照（live binding）
@@ -1163,16 +1166,58 @@ function refreshAll() {
 }
 
 // ---------------------------------------------------------------- 写回（JS → Kotlin，去抖）
-let tChat = null, tMeta = null, tGlobal = null;
+let tChat = null, tGlobal = null;
+
+function messageVarPart(m) {
+    return JSON.stringify(m && Array.isArray(m.variables) ? m.variables : [{}]);
+}
 
 function pushMessageVars() {
     try {
-        callBridge('replaceMessageVariables', JSON.stringify(state.chat.map(m => (m && Array.isArray(m.variables)) ? m.variables : [{}])));
+        const id = state.chatId;
+        if (!id) return;
+        const parts = state.chat.map(messageVarPart);
+        if (parts.every((part, i) => part === messageVarParts[i])) return;
+        const rows = JSON.parse(callBridge('getMessageVariablesJson'));
+        if (!Array.isArray(rows)) return;
+        let changed = false;
+        parts.forEach((part, i) => {
+            if (part === messageVarParts[i] || part === JSON.stringify(rows[i])) return;
+            while (rows.length < i) rows.push([{}]);
+            rows[i] = JSON.parse(part);
+            changed = true;
+        });
+        if (changed) {
+            const saved = callBridge('replaceMessageVariables', JSON.stringify(rows), id);
+            if (typeof saved !== 'boolean') return;
+            // A host-side insert/delete may have shifted the row indices. Do not replay
+            // this edit against a different message on the next flush or pagehide.
+            if (!saved) invalidateChatCache();
+        }
+        messageVarParts = parts;
     } catch (e) { safeWarn('pushMessageVars failed', e); }
 }
 
+// 保存后对齐宿主保留的宏写入，同时保留扩展持有的 variables 引用。
+function syncVariables(name, variables, base, ...args) {
+    if (base === null) return null;
+    const data = JSON.stringify(variables);
+    if (data === base) return base;
+    const result = callBridge(name, data, ...args, base);
+    if (typeof result !== 'string') return base;
+    if (result === data) return data;
+    const saved = JSON.parse(result);
+    for (const key of Object.keys(variables)) if (!hasOwn(saved, key)) delete variables[key];
+    for (const [key, value] of Object.entries(saved)) {
+        if (JSON.stringify(variables[key]) !== JSON.stringify(value)) {
+            Object.defineProperty(variables, key, { value, configurable: true, enumerable: true, writable: true });
+        }
+    }
+    return JSON.stringify(variables);
+}
+
 function pushChatVars() {
-    try { callBridge('replaceChatVariables', JSON.stringify(state.chatMetadata.variables || {})); }
+    try { chatVarsBase = syncVariables('replaceChatVariables', state.chatMetadata.variables || {}, chatVarsBase, state.chatId); }
     catch (e) { safeWarn('pushChatVars failed', e); }
 }
 
@@ -1184,7 +1229,7 @@ function pushGlobalVars() {
             || {};
         state.extensionSettings.variables.global = globalObj;
         state.thirdPartySettings.variables = state.extensionSettings.variables;
-        callBridge('replaceGlobalVariables', JSON.stringify(globalObj));
+        globalVarsBase = syncVariables('replaceGlobalVariables', globalObj, globalVarsBase);
     } catch (e) { safeWarn('pushGlobalVars failed', e); }
 }
 
@@ -1193,17 +1238,21 @@ function pushThirdPartySettingsNow() {
         if (typeof window.__rikkaSyncPowerUserToExt === 'function') {
             window.__rikkaSyncPowerUserToExt();
         }
-        callBridge('saveThirdPartySettings', JSON.stringify(state.thirdPartySettings || {}));
+        const { variables, ...settings } = state.thirdPartySettings || {};
+        callBridge('saveThirdPartySettings', JSON.stringify(settings));
         thirdPartySettingsDirty = false;
     } catch (e) { safeWarn('pushThirdPartySettings failed', e); }
 }
 
 function saveChat() {
+    pushMessageVars();
     clearTimeout(tChat);
-    tChat = setTimeout(() => { pushMessageVars(); pushChatContent(); }, 800);
+    const chat = state.chat;
+    tChat = setTimeout(() => { if (chat === state.chat) pushChatContent(); }, 800);
 }
 function rebuildChatFingerprint() {
     chatFingerprintParts = state.chat.map(chatFingerprintPart);
+    messageVarParts = state.chat.map(messageVarPart);
 }
 function chatFingerprintPart(m) {
     return JSON.stringify([
@@ -1242,8 +1291,10 @@ function pushChatContent() {
         safeWarn('pushChatContent failed', e);
     }
 }
-function saveMetadataDebounced() { clearTimeout(tMeta); tMeta = setTimeout(pushChatVars, 800); }
+// 变量同步提交给宿主的内存存储，落盘由 TavernVariableStore 去抖。
+function saveMetadataDebounced() { pushChatVars(); }
 function saveSettingsDebounced() {
+    pushGlobalVars();
     thirdPartySettingsDirty = true;
     try {
         if (typeof window.__rikkaSyncPowerUserToExt === 'function') {
@@ -1252,10 +1303,10 @@ function saveSettingsDebounced() {
     } catch (_e) { /* noop */ }
     clearTimeout(tGlobal);
     const delayMs = window.__RIKKA_EXT_SETTINGS_MODE__ ? 40 : 400;
-    tGlobal = setTimeout(() => { pushGlobalVars(); pushThirdPartySettingsNow(); }, delayMs);
+    tGlobal = setTimeout(pushThirdPartySettingsNow, delayMs);
 }
 function flushAll() {
-    clearTimeout(tChat); clearTimeout(tMeta); clearTimeout(tGlobal);
+    clearTimeout(tChat); clearTimeout(tGlobal);
     pushMessageVars(); pushChatContent(); pushChatVars(); pushGlobalVars(); pushThirdPartySettingsNow();
 }
 
@@ -1572,10 +1623,35 @@ const stSwipeFacade = {
 const stMessageFormatterFacade = MessageFormatter;
 window.__rikkaMessageFormatter = MessageFormatter;
 
+// Only the host owns the hooks used by native message rendering. The ST API has
+// no input predicates: even a plain string may be consumed by any registered hook.
+function reportFormatterCapabilities() {
+    if (window.__RIKKA_PANEL_MODE__ || window.__RIKKA_EXT_SETTINGS_MODE__) return;
+    callBridge('onFormatterCapabilities', true,
+        MessageFormatter.hasHooks(formatting_stage.BEFORE_REGEX),
+        MessageFormatter.hasHooks(formatting_stage.AFTER_REGEX),
+        MessageFormatter.hasHooks(formatting_stage.AFTER_MARKDOWN),
+        MessageFormatter.hasHooks());
+}
+if (!window.__RIKKA_PANEL_MODE__ && !window.__RIKKA_EXT_SETTINGS_MODE__) {
+    for (const method of ['addHook', 'removeHook', 'clearHooksByOwner', 'clearAllHooks']) {
+        const mutate = MessageFormatter[method].bind(MessageFormatter);
+        MessageFormatter[method] = (...args) => {
+            const result = mutate(...args);
+            if (result !== false && result !== 0) reportFormatterCapabilities();
+            return result;
+        };
+    }
+}
+
 window.__rikkaRunMessageFormatterStage = function (seq, stage, text, contextJson) {
     let ctx = {};
     try { ctx = contextJson ? JSON.parse(contextJson) : {}; } catch (_e) { ctx = {}; }
-    const out = MessageFormatter.runStage(stage, String(text == null ? '' : text), ctx);
+    const raw = String(text == null ? '' : text);
+    const input = stage === formatting_stage.AFTER_MARKDOWN ? renderFormatterMarkdown(raw) : raw;
+    const formatted = MessageFormatter.runStage(stage, input, ctx);
+    // Preserve native Markdown rendering when the extension didn't change the HTML.
+    const out = formatted === input ? raw : formatted;
     try {
         callBridge('onMessageFormatterStageResult', seq, String(out));
     } catch (_e) { /* noop */ }
@@ -1634,6 +1710,17 @@ function stMessageFormatting(text, ch_name, isSystem, isUser, messageId, sanitiz
     try {
         raw = MessageFormatter.runStage(formatting_stage.AFTER_REGEX, raw, baseCtx);
     } catch (_e) { /* noop */ }
+    let html = renderFormatterMarkdown(raw);
+    try {
+        html = MessageFormatter.runStage(formatting_stage.AFTER_MARKDOWN, html, baseCtx);
+    } catch (_e) { /* noop */ }
+    if (isReasoning) {
+        html = '<div class="reasoning_block"><details open><summary>思考过程</summary>' + html + '</details></div>';
+    }
+    return html;
+}
+
+function renderFormatterMarkdown(raw) {
     let html = raw;
     try {
         const pre = mathRender.stashMath(raw);
@@ -1647,12 +1734,6 @@ function stMessageFormatting(text, ch_name, isSystem, isUser, messageId, sanitiz
         }
         html = pre.restore(body);
     } catch (_e) { html = raw; }
-    try {
-        html = MessageFormatter.runStage(formatting_stage.AFTER_MARKDOWN, html, baseCtx);
-    } catch (_e) { /* noop */ }
-    if (isReasoning) {
-        html = '<div class="reasoning_block"><details open><summary>思考过程</summary>' + html + '</details></div>';
-    }
     return html;
 }
 
@@ -3611,6 +3692,15 @@ function thirdPartyAssetUrl(folder, rel) {
     return `/scripts/extensions/third-party/${encodeURIComponent(folder)}/${segs.join('/')}`;
 }
 
+function panelStylesheetUrl(folder, css) {
+    const safeSegment = s => s && s !== '.' && s !== '..' && !/[\/\\:*?"<>|%#\x00-\x1f\x7f]/.test(s);
+    if (typeof folder !== 'string' || !safeSegment(folder) || typeof css !== 'string') return null;
+    css = css.replace(/^(?:\.\/)+/, '');
+    if (!/\.css$/i.test(css) || !css.split('/').every(safeSegment)) return null;
+    // Resolve against the local WebView origin, even if a card installed a <base>.
+    return new URL(thirdPartyAssetUrl(folder, css), location.origin).href;
+}
+
 function injectThirdPartyStyles(list) {
     for (const ext of list) {
         const css = String(ext.css || '');
@@ -3692,9 +3782,11 @@ function normalizeExtFolderAliasJs(raw) {
         .toLowerCase();
 }
 
-async function loadThirdPartyExtensions(force) {
+function readThirdPartyExtensions() {
     let settingsFolderForLoad = '';
-    try { settingsFolderForLoad = new URLSearchParams(location.search).get('ext') || ''; } catch (_e) { settingsFolderForLoad = ''; }
+    if (!window.__RIKKA_PANEL_MODE__) {
+        try { settingsFolderForLoad = new URLSearchParams(location.search).get('ext') || ''; } catch (_e) { settingsFolderForLoad = ''; }
+    }
     let raw = '[]';
     try {
         if (settingsFolderForLoad) {
@@ -3721,7 +3813,8 @@ async function loadThirdPartyExtensions(force) {
         } catch (_e) { /* noop */ }
     }
 
-    const activeFolders = new Set(list.map((e) => String(e.folder || '')).filter(Boolean));
+    list = list.filter(e => e && e.folder && e.enabled !== false && !e.disabled);
+    const activeFolders = new Set(list.map((e) => String(e.folder)));
     list = list.filter((ext) => {
         if (!ext || !ext.folder) return false;
         if (ext.minimumClientVersion && !isSemverAtLeast(TAVERN_ST_COMPAT_VERSION, ext.minimumClientVersion)) {
@@ -3742,7 +3835,13 @@ async function loadThirdPartyExtensions(force) {
         return true;
     });
 
-    list.sort((a, b) => (Number(a.loadingOrder) || 100) - (Number(b.loadingOrder) || 100));
+    return list.sort((a, b) => (Number(a.loadingOrder) || 100) - (Number(b.loadingOrder) || 100));
+}
+
+async function loadThirdPartyExtensions(force) {
+    // Both the native broadcast and third_party_extensions_changed reach panels.
+    if (window.__RIKKA_PANEL_MODE__) return syncThirdPartyExtensionMetadata(force);
+    const list = readThirdPartyExtensions();
 
     const signature = list.map((e) => `${String(e.folder)}:${String(e.js)}:${String(e.css || '')}`).join('|');
     if (!force && signature === lastThirdPartySignature) return;
@@ -3756,7 +3855,10 @@ async function loadThirdPartyExtensions(force) {
         window.__rikkaSt.extensions = list;
     } catch (_e) { /* noop */ }
 
-    if (list.length === 0) return;
+    if (list.length === 0) {
+        reportFormatterCapabilities();
+        return;
+    }
 
     injectThirdPartyStyles(list);
     for (const ext of list) {
@@ -3769,6 +3871,7 @@ async function loadThirdPartyExtensions(force) {
     try {
         callBridge('log', 'info', `[third-party] loaded ${list.length}: ${list.map((e) => e.displayName || e.folder).join(', ')}`);
     } catch (_e) { /* noop */ }
+    reportFormatterCapabilities();
     emitToHost('third_party_extensions_loaded', { count: list.length, folders: list.map((e) => e.folder) });
 }
 
@@ -4108,12 +4211,11 @@ function createMvuIframe() {
 // 注意：chat_completion_settings_ready 是「生成前由宿主填充 messages」的语义，
 // 不能在 chat ready 时无参 emit；旧的无参 emit 会让 ST-Prompt-Template 的 handler 取 data.messages 直接崩。
 function notifyChatReady() {
-    // [batch17] ST 里 CHAT_CHANGED 的常量值是 'chat_id_changed'（见 shims/constants.js:21），
-    // 以前这里只发 'chat_changed' 且载荷只有 chatId（可能还是 undefined）→ 两边的名字都对不上。
-    // 现在两个名字都发，并带上 { chatId, messages }，监听方拿到的至少是个对象。
-    const chatChangedPayload = { chatId: String(state.chatId == null ? '' : state.chatId), messages: Array.isArray(state.chat) ? state.chat : [] };
+    // ST CHAT_CHANGED 传 getCurrentChatId()；旧卡的 chat_changed 仍接收对象。
+    const chatId = SillyTavern.getCurrentChatId();
+    const chatChangedPayload = { chatId, messages: Array.isArray(state.chat) ? state.chat : [] };
     try { eventSource.emit('chat_changed', chatChangedPayload); } catch (_e) { /* noop */ }
-    try { eventSource.emit('chat_id_changed', chatChangedPayload); } catch (_e) { /* noop */ }
+    try { eventSource.emit(event_types.CHAT_CHANGED, chatId); } catch (_e) { /* noop */ }
 }
 
 function waitForMvu(timeoutMs = 30000) {
@@ -4430,13 +4532,21 @@ function convertPanelVh(content) {
  * 用户明明装了酒馆助手/提示词模板也被判为未安装。
  * 只同步元数据，不重新执行插件模块（避免重复注册全局事件/计时器）。
  */
-function syncThirdPartyExtensionMetadata() {
+function syncThirdPartyExtensionMetadata(force = false) {
+    document.querySelectorAll('link[data-rikka-third-party-panel]').forEach(link => link.remove());
     try {
-        const raw = callBridge('getThirdPartyExtensionsJson');
-        const list = raw ? JSON.parse(raw) : [];
-        if (!Array.isArray(list)) return;
+        const list = readThirdPartyExtensions();
         window.__rikkaSt = window.__rikkaSt || {};
         window.__rikkaSt.extensions = list;
+        for (const ext of list) {
+            const href = panelStylesheetUrl(ext.folder, ext.css);
+            if (!href) continue;
+            const link = document.createElement('link');
+            link.rel = 'stylesheet';
+            link.href = force ? `${href}?reload=${Date.now()}` : href;
+            link.setAttribute('data-rikka-third-party-panel', ext.folder);
+            document.head.appendChild(link);
+        }
         // [v243 BUGFIX C2] 广播刷新：st-compat/extensions.js 的 extensionTypes（live 快照）
         // 与各 shim 的 live binding 都靠这个事件重新取数。
         try { window.dispatchEvent(new Event('rikka-st-refresh')); } catch (_e2) { /* noop */ }
@@ -5952,10 +6062,13 @@ function installUniversalFloatingAndTtsBridge() {
             wbRoot.appendChild(card);
             const editor = card.querySelector('#rikka-jsr-vars-editor');
             const statusBox = card.querySelector('#rikka-jsr-status');
+            let editorChatId, editorBase;
             const loadVarsToEditor = () => {
                 try {
                     refreshAll();
                     const vars = (state.chatMetadata && state.chatMetadata.variables) || {};
+                    editorChatId = state.chatId;
+                    editorBase = chatVarsBase;
                     editor.value = JSON.stringify(vars, null, 2);
                 } catch (_e) { editor.value = '{}'; }
             };
@@ -5963,6 +6076,11 @@ function installUniversalFloatingAndTtsBridge() {
             card.querySelector('#rikka-jsr-refresh-vars').addEventListener('click', loadVarsToEditor);
             card.querySelector('#rikka-jsr-save-vars').addEventListener('click', () => {
                 try {
+                    if (!editorChatId || editorChatId !== state.chatId || editorChatId !== callBridge('getActiveConversationId') || editorBase !== chatVarsBase) {
+                        statusBox.style.display = 'block';
+                        statusBox.textContent = '会话或变量已变化，请先刷新变量';
+                        return;
+                    }
                     const parsed = JSON.parse(editor.value || '{}');
                     if (window.TavernHelper && typeof window.TavernHelper.replaceVariables === 'function') {
                         window.TavernHelper.replaceVariables(parsed, { type: 'chat' });
@@ -5970,6 +6088,8 @@ function installUniversalFloatingAndTtsBridge() {
                         state.chatMetadata.variables = parsed;
                         flushAll();
                     }
+                    editorBase = chatVarsBase;
+                    editor.value = JSON.stringify(state.chatMetadata.variables, null, 2);
                     statusBox.style.display = 'block';
                     statusBox.textContent = '✅ 会话变量已保存并同步至宿主';
                 } catch (err) {
@@ -6640,7 +6760,7 @@ function installUniversalFloatingAndTtsBridge() {
             try { await eventSource.emit(event_types.EXTENSION_SETTINGS_LOADED); } catch (_e) { /* noop */ }
             try { await eventSource.emit(event_types.SETTINGS_UPDATED); } catch (_e) { /* noop */ }
             try { await eventSource.emit('chatLoaded'); } catch (_e) { /* noop */ }
-            try { await eventSource.emit(event_types.CHAT_CHANGED, state.chatId || 'default'); } catch (_e) { /* noop */ }
+            try { await eventSource.emit(event_types.CHAT_CHANGED, SillyTavern.getCurrentChatId()); } catch (_e) { /* noop */ }
             try { await eventSource.emit(event_types.APP_READY); } catch (_e) { /* noop */ }
             await ensureExtensionSettingsUiMounted(extFolder);
         } catch (e) {
@@ -6677,6 +6797,7 @@ function installUniversalFloatingAndTtsBridge() {
     refreshAll();
     installUniversalFloatingAndTtsBridge();
     emitToHost('script_ready', { version: '1.1.0' });
+    reportFormatterCapabilities();
     console.log(`${LOG_PREFIX} shims installed: ${Object.keys(TavernHelper).length} keys`);
     // [P0-1 根因1修复] 重排冷启动顺序，消除冷启动直落重度脚本卡（如大小姐）时的 CrRendererMain 死锁：
     // 1) 先装载第三方扩展（ST-Prompt-Template / JS-Slash-Runner，本地实测 ~450ms），

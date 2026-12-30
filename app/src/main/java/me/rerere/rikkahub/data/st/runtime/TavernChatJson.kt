@@ -17,6 +17,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
+import me.rerere.rikkahub.data.datastore.resolveEffectivePersona
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.toMessageNode
@@ -30,6 +31,8 @@ private val tavernChatJson = Json {
  * 将当前 [Conversation] 序列化为 SillyTavern `getContext().chat` 标准数组格式（`ChatMessage[]`）。
  *
  * 每项结构（对齐 SillyTavern `script.js` 与 `JS-Slash-Runner` / `MC-记忆表格` 契约）：
+ * - `id`: 面板定位用的 `MessageNode.id`，切换 swipe 时保持不变
+ * - `message_id`: 当前楼层的数字下标
  * - `mes`: 当前选中 swipe 的纯文本
  * - `name`: 发言者名称（用户昵称或助手名称）
  * - `is_user`: 是否为用户消息
@@ -111,6 +114,7 @@ internal object TavernChatJsonCache {
             nodeMap[key]?.let { return it to true }
         }
         val built = buildJsonObject {
+            put("id", key.nodeId)
             put("message_id", index)
             put("name", speakerName)
             put("is_user", isUser)
@@ -150,8 +154,8 @@ fun buildTavernChatJson(
     val charName = assistant?.tavernData?.name?.ifBlank { assistant.name }
         ?: assistant?.name?.ifBlank { "Assistant" }
         ?: "Assistant"
-    val activePersona = settings?.personas?.firstOrNull { it.id == settings.activePersonaId }
-    val userName = activePersona?.name?.ifBlank { settings.displaySetting.userNickname }
+    val activePersona = settings?.resolveEffectivePersona(conversation.assistantId)
+    val userName = activePersona?.name?.takeIf { it.isNotBlank() }
         ?: settings?.displaySetting?.userNickname?.ifBlank { "User" }
         ?: "User"
 
@@ -330,6 +334,17 @@ data class RuntimeChatInsertItem(
     val name: String? = null,
     val data: JsonObject? = null,
 )
+
+/** 楼层变量按 message_id 和 swipe_id 两级索引。没有写过变量的末尾楼层可能还没有行。 */
+internal fun JsonArray.insertMessageVariableRows(index: Int, items: List<RuntimeChatInsertItem>): JsonArray {
+    val emptySwipe = JsonObject(emptyMap())
+    val emptyRow = JsonArray(listOf(emptySwipe))
+    return buildJsonArray {
+        repeat(index) { add(this@insertMessageVariableRows.getOrNull(it) ?: emptyRow) }
+        for (item in items) add(JsonArray(listOf(item.data ?: emptySwipe)))
+        for (i in index until this@insertMessageVariableRows.size) add(this@insertMessageVariableRows[i])
+    }
+}
 
 fun parseRuntimeChatInserts(jsonText: String): List<RuntimeChatInsertItem> {
     if (jsonText.isBlank()) return emptyList()
