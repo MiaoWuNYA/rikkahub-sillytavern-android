@@ -28,11 +28,13 @@ import type {
   MessageDto,
   MessageNodeDto,
   ProviderModel,
+  SelectMessageNodeRequest,
   TokenUsage,
   UIMessagePart,
 } from "~/types";
 
 import { copyTextToClipboard } from "~/lib/clipboard";
+import { branchSelection } from "~/lib/conversation-detail";
 import { convertMessageToMarkdown, downloadMarkdown } from "~/lib/export-markdown";
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
@@ -55,7 +57,7 @@ interface ChatMessageProps {
   model?: ProviderModel | null;
   onEdit?: (message: MessageDto) => void | Promise<void>;
   onRegenerate?: (messageId: string) => void | Promise<void>;
-  onSelectBranch?: (nodeId: string, selectIndex: number) => void | Promise<void>;
+  onSelectBranch?: (nodeId: string, request: SelectMessageNodeRequest) => void | Promise<void>;
   onDelete?: (messageId: string) => void | Promise<void>;
   onFork?: (messageId: string) => void | Promise<void>;
   onToolApproval?: (toolCallId: string, approved: boolean, reason: string, answer?: string) => void | Promise<void>;
@@ -262,7 +264,7 @@ const ChatMessageActionsRow = React.memo(({
   alignRight: boolean;
   onEdit?: (message: MessageDto) => void | Promise<void>;
   onRegenerate?: (messageId: string) => void | Promise<void>;
-  onSelectBranch?: (nodeId: string, selectIndex: number) => void | Promise<void>;
+  onSelectBranch?: ChatMessageProps["onSelectBranch"];
   onDelete?: (messageId: string) => void | Promise<void>;
   onFork?: (messageId: string) => void | Promise<void>;
 }) => {
@@ -302,17 +304,17 @@ const ChatMessageActionsRow = React.memo(({
   const handleSwitchBranch = React.useCallback(
     async (selectIndex: number) => {
       if (!onSelectBranch) return;
-      if (selectIndex < 0 || selectIndex > node.messages.length - 1) return;
-      if (selectIndex === node.selectIndex) return;
+      const request = branchSelection(node, selectIndex);
+      if (!request) return;
 
       setSwitchingBranch(true);
       try {
-        await onSelectBranch(node.id, selectIndex);
+        await onSelectBranch(node.id, request);
       } finally {
         setSwitchingBranch(false);
       }
     },
-    [node.id, node.messages.length, node.selectIndex, onSelectBranch],
+    [node, onSelectBranch],
   );
 
   const handleDelete = React.useCallback(async () => {

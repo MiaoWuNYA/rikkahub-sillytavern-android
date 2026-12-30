@@ -16,7 +16,9 @@
       "tool_with_name": "[工具] {{name}}"
     },
     "errors": {
-      "load_detail_failed": "加载会话详情失败"
+      "load_detail_failed": "加载会话详情失败",
+      "branch_changed": "消息分支已更改，正在刷新会话。请重新选择。",
+      "select_branch_failed": "切换消息分支失败"
     },
     "empty_state": {
       "select_title": "请选择会话",

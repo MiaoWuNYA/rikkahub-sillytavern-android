@@ -124,12 +124,20 @@ fun Route.filesRoutes(
                 throw BadRequestException("Invalid file path")
             }
 
-            val filesDir = context.filesDir
-            val file = File(filesDir, relativePath)
+            val filesDir = context.filesDir.canonicalFile
+            val file = File(filesDir, relativePath).canonicalFile
+            val filesDirPrefix = filesDir.path.trimEnd(File.separatorChar) + File.separator
 
-            // Ensure the file is within the app's files directory
-            if (!file.canonicalPath.startsWith(filesDir.canonicalPath)) {
+            // Ensure the file is strictly within the app's files directory (with separator)
+            // and never exposes sensitive internal directories such as DataStore/API keys.
+            if (!file.path.startsWith(filesDirPrefix)) {
                 throw BadRequestException("Invalid file path")
+            }
+            val topDir = file.path.removePrefix(filesDirPrefix)
+                .substringBefore(File.separatorChar)
+                .lowercase()
+            if (topDir in setOf("datastore", "databases", "shared_prefs", "crash_logs", "no_backup", "code_cache")) {
+                throw BadRequestException("Access denied")
             }
 
             if (!file.exists() || !file.isFile) {

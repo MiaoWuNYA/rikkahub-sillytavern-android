@@ -91,6 +91,11 @@ export interface MessageNodeDto {
   selectIndex: number;
 }
 
+export interface SelectMessageNodeRequest {
+  selectIndex: number;
+  expectedMessageId: string;
+}
+
 export interface ConversationDto {
   id: string;
   assistantId: string;
