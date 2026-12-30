@@ -5,10 +5,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -30,6 +33,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -38,6 +42,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -52,13 +58,17 @@ import me.rerere.rikkahub.R
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
+import me.rerere.rikkahub.ACTION_DATA_RESCUE
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
-import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.hooks.writeStringPreference
-import me.rerere.rikkahub.ui.theme.RikkahubTheme
+import me.rerere.rikkahub.ui.pages.rescue.RecentCardRescue
+import me.rerere.rikkahub.ui.pages.rescue.canEditAssistants
+import me.rerere.rikkahub.ui.pages.rescue.rescueLabel
 import me.rerere.rikkahub.RouteActivity
 import me.rerere.rikkahub.utils.CrashHandler
 import me.rerere.rikkahub.utils.l10n
@@ -74,19 +84,41 @@ class SafeModeActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val stackTrace = CrashHandler.getStackTrace(this)
-        CrashHandler.clearCrashed(this)
+        val stackTrace = runCatching { CrashHandler.getStackTrace(this) }.getOrNull()
+        runCatching { CrashHandler.clearCrashed(this) }
         enableEdgeToEdge()
         setContent {
-            RikkahubTheme {
+            // 安全模式不读取可能已损坏的主题和配色偏好。
+            MaterialExpressiveTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
                 val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
                 var showAssistantPicker by remember { mutableStateOf(false) }
-                val largeFields by remember { settingsStore.largeStoredFieldsFlow(LARGE_FIELD_MIN_CHARS) }
-                    .collectAsStateWithLifecycle(emptyList())
+                var readFailed by remember { mutableStateOf(false) }
+                val largeFields by remember {
+                    settingsStore.largeStoredFieldsFlow(LARGE_FIELD_MIN_CHARS).catch {
+                        readFailed = true
+                        emit(emptyList())
+                    }
+                }.collectAsStateWithLifecycle(emptyList())
                 var pendingClearKey by remember { mutableStateOf<String?>(null) }
-                var clearing by remember { mutableStateOf(false) }
+                var writing by remember { mutableStateOf(false) }
                 val scope = rememberCoroutineScope()
                 val context = LocalContext.current
+
+                fun writeSettings(block: suspend () -> Unit) {
+                    if (writing) return
+                    writing = true
+                    scope.launch {
+                        try {
+                            block()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            Toast.makeText(context, R.string.rescue_page_action_failed, Toast.LENGTH_SHORT).show()
+                        } finally {
+                            writing = false
+                        }
+                    }
+                }
 
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),
@@ -98,6 +130,7 @@ class SafeModeActivity : ComponentActivity() {
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
+                            .verticalScroll(rememberScrollState())
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -107,21 +140,44 @@ class SafeModeActivity : ComponentActivity() {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        Text(
-                            text = stringResource(
-                                R.string.safe_mode_current_assistant,
-                                settings.getCurrentAssistant().name.ifEmpty { stringResource(R.string.safe_mode_default_assistant) }),
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
+                        FilledTonalButton(
+                            enabled = !writing,
+                            onClick = {
+                                startActivity(
+                                    Intent(this@SafeModeActivity, RouteActivity::class.java)
+                                        .setAction(ACTION_DATA_RESCUE)
+                                )
+                                finish()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(stringResource(R.string.rescue_page_title))
+                        }
+
+                        if (readFailed && settings.init) {
+                            Text(stringResource(R.string.safe_cards_unavailable), color = MaterialTheme.colorScheme.error)
+                        } else if (settings.canEditAssistants) {
+                            val current = settings.assistants.first { it.id == settings.assistantId }
+                            Text(
+                                text = stringResource(
+                                    R.string.safe_mode_current_assistant,
+                                    current.rescueLabel(stringResource(R.string.safe_mode_default_assistant)),
+                                ),
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 2,
+                            )
+                        }
 
                         Button(
                             onClick = { showAssistantPicker = true },
+                            enabled = settings.canEditAssistants && !writing,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(stringResource(R.string.safe_mode_switch_assistant))
                         }
 
                         OutlinedButton(
+                            enabled = !writing,
                             onClick = {
                                 startActivity(Intent(this@SafeModeActivity, RouteActivity::class.java))
                                 finish()
@@ -130,6 +186,8 @@ class SafeModeActivity : ComponentActivity() {
                         ) {
                             Text(stringResource(R.string.safe_mode_enter_app))
                         }
+
+                        RecentCardRescue(settings, settingsStore, enabled = !writing) { writing = it }
 
                         if (largeFields.isNotEmpty()) {
                             CardGroup(
@@ -150,7 +208,7 @@ class SafeModeActivity : ComponentActivity() {
                                         trailingContent = {
                                             FilledTonalButton(
                                                 onClick = { pendingClearKey = key },
-                                                enabled = !clearing,
+                                                enabled = !settings.init && !writing,
                                             ) {
                                                 Text(l10n("清除", "Clear"))
                                             }
@@ -181,7 +239,7 @@ class SafeModeActivity : ComponentActivity() {
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .weight(1f),
+                                    .heightIn(max = 360.dp),
                                 colors = CardDefaults.cardColors(
                                     containerColor = MaterialTheme.colorScheme.surfaceVariant
                                 )
@@ -219,14 +277,7 @@ class SafeModeActivity : ComponentActivity() {
                             TextButton(
                                 onClick = {
                                     pendingClearKey = null
-                                    clearing = true
-                                    scope.launch {
-                                        try {
-                                            settingsStore.resetStoredField(key)
-                                        } finally {
-                                            clearing = false
-                                        }
-                                    }
+                                    writeSettings { settingsStore.resetStoredField(key) }
                                 }
                             ) {
                                 Text(l10n("清除", "Clear"), color = MaterialTheme.colorScheme.error)
@@ -238,12 +289,17 @@ class SafeModeActivity : ComponentActivity() {
                     )
                 }
 
-                if (showAssistantPicker) {
+                if (showAssistantPicker && settings.canEditAssistants) {
                     AssistantPickerSheet(
                         settings = settings,
                         onAssistantSelected = { assistantId ->
-                            scope.launch { settingsStore.selectAssistant(assistantId) }
-                            context.writeStringPreference("lastConversationId", null)
+                            writeSettings {
+                                settingsStore.update { latest ->
+                                    check(latest.canEditAssistants && latest.assistants.any { it.id == assistantId })
+                                    latest.copy(assistantId = assistantId)
+                                }
+                                context.writeStringPreference("lastConversationId", null)
+                            }
                             showAssistantPicker = false
                         },
                         onDismiss = { showAssistantPicker = false }
@@ -299,7 +355,7 @@ private fun AssistantPickerSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 8.dp)
                 ) {
-                    items(settings.assistantTags, key = { it.id }) { tag ->
+                    items(settings.assistantTags.distinctBy { it.id }, key = { it.id.toString() }) { tag ->
                         FilterChip(
                             onClick = {
                                 selectedTagIds = if (tag.id in selectedTagIds) {
@@ -308,7 +364,7 @@ private fun AssistantPickerSheet(
                                     selectedTagIds + tag.id
                                 }
                             },
-                            label = { Text(tag.name) },
+                            label = { Text(tag.name.take(80), maxLines = 1) },
                             selected = tag.id in selectedTagIds,
                             shape = RoundedCornerShape(50),
                         )
@@ -320,7 +376,7 @@ private fun AssistantPickerSheet(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(filteredAssistants, key = { it.id }) { assistant ->
+                items(filteredAssistants, key = { it.id.toString() }) { assistant ->
                     val checked = assistant.id == settings.assistantId
                     Card(
                         onClick = {
@@ -339,7 +395,7 @@ private fun AssistantPickerSheet(
                         ),
                     ) {
                         Text(
-                            text = assistant.name.ifEmpty { stringResource(R.string.safe_mode_default_assistant) },
+                            text = assistant.rescueLabel(stringResource(R.string.safe_mode_default_assistant)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(16.dp),

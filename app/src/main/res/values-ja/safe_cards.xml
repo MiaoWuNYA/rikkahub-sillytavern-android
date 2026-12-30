@@ -1,0 +1,11 @@
+<resources>
+    <string name="safe_cards_title">最近インポートしたキャラクターカード</string>
+    <string name="safe_cards_hint">インポート日時が新しい順に 5 枚のカードを表示します。日時の記録がない古いカードは一覧の末尾から順に表示します。テキストのみに切り替えると、カードの Web 表示と内蔵の正規表現ルールは無効になりますが、カードの内容と会話は保持されます。</string>
+    <string name="safe_cards_empty">インポートしたカードが見つかりません。</string>
+    <string name="safe_cards_unavailable">アシスタント一覧または現在の選択を読み込めませんでした。データ保護のため、カードの変更を無効にしました。</string>
+    <string name="safe_cards_downgrade">テキストのみに切り替え</string>
+    <string name="safe_cards_downgraded">テキストのみ</string>
+    <string name="safe_cards_remove">カードを削除</string>
+    <string name="safe_cards_remove_title">「%1$s」を削除しますか？</string>
+    <string name="safe_cards_remove_warning">カードとその設定は完全に削除されます。会話、メモリ、ファイルは端末に残りますが、アクセスできなくなる場合があります。使用中のカードを削除すると、別のアシスタントに切り替わります。先にデータをバックアップしてください。</string>
+</resources>

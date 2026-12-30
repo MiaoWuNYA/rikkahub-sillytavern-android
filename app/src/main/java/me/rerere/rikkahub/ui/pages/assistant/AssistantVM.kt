@@ -1,12 +1,17 @@
 package me.rerere.rikkahub.ui.pages.assistant
 
+import android.util.Log
 import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -107,4 +112,33 @@ class AssistantVM(
     }
 
     fun getMemories(assistant: Assistant) = memoryRepository.getFilesFlow(assistant.memoryId)
+}
+
+private fun Assistant.imageSources() = listOfNotNull(background, (avatar as? Avatar.Image)?.url)
+
+private fun localFileOrNull(uri: String): File? =
+    runCatching { uri.toUri().takeIf { it.scheme == "file" }?.path?.let(::File) }.getOrNull()
+
+internal fun Assistant.unreferencedFiles(current: List<Assistant>): List<String> {
+    val candidates = imageSources().filter { it.startsWith("file:") }.distinct()
+    if (candidates.isEmpty()) return emptyList()
+    val referenced = current.asSequence().flatMap { it.imageSources() }
+        .mapNotNull { localFileOrNull(it)?.canonicalFile }.toSet()
+    return candidates.filter { uri ->
+        val file = localFileOrNull(uri) ?: return@filter false
+        file.canonicalFile !in referenced
+    }
+}
+
+internal suspend fun FilesManager.cleanupAssistantFiles(old: Assistant, store: SettingsStore) {
+    withContext(Dispatchers.IO) {
+        try {
+            val unused = old.unreferencedFiles(store.settingsFlow.value.assistants)
+            if (unused.isNotEmpty()) deleteChatFiles(unused.map { it.toUri() })
+        } catch (e: IOException) {
+            Log.w("AssistantVM", "Failed to resolve assistant image paths", e)
+        } catch (e: SecurityException) {
+            Log.w("AssistantVM", "Cannot access assistant image files", e)
+        }
+    }
 }

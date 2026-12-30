@@ -191,16 +191,20 @@ import me.rerere.rikkahub.utils.l10n
 private const val TAG = "RouteActivity"
 private const val ACTION_TRANSLATE = "me.rerere.rikkahub.action.TRANSLATE"
 private const val ACTION_MEDIA_CREATION = "me.rerere.rikkahub.action.MEDIA_CREATION"
-private const val ACTION_DATA_RESCUE = "me.rerere.rikkahub.action.DATA_RESCUE"
+internal const val ACTION_DATA_RESCUE = "me.rerere.rikkahub.action.DATA_RESCUE"
 internal const val ACTION_MINI_APP = "me.rerere.rikkahub.action.MINI_APP"
 internal const val EXTRA_MINI_APP_PLUGIN_ID = "miniAppPluginId"
 internal const val EXTRA_MINI_APP_ID = "miniAppId"
+
+internal fun shouldEnterSafeMode(hasCrashed: Boolean, action: String?): Boolean =
+    hasCrashed && action != ACTION_DATA_RESCUE
 
 class RouteActivity : ComponentActivity() {
     private val okHttpClient by inject<OkHttpClient>()
     private val settingsStore by inject<SettingsStore>()
     private val mediaCreationRepository by inject<MediaCreationRepository>()
     private var navStack: MutableList<NavKey>? = null
+    private var rescueLaunch by mutableStateOf(false)
     private val pendingIntents = ArrayDeque<Intent>()
 
     // Volume key listener registry — last registered handler wins
@@ -219,22 +223,26 @@ class RouteActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    private fun redirectToSafeModeIfNeeded(): Boolean {
+        if (!shouldEnterSafeMode(CrashHandler.hasCrashed(this), intent.action)) return false
+        startActivity(Intent(this, SafeModeActivity::class.java))
+        finish()
+        return true
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         disableNavigationBarContrast()
         super.onCreate(savedInstanceState)
-        if (CrashHandler.hasCrashed(this)) {
-            startActivity(Intent(this, SafeModeActivity::class.java))
-            finish()
-            return
-        }
+        if (redirectToSafeModeIfNeeded()) return
+        rescueLaunch = intent.action == ACTION_DATA_RESCUE
         // Android 13+ 请求通知权限（后台生成需要）
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        if (!rescueLaunch && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1001)
         }
-        if (savedInstanceState == null) {
+        if (!rescueLaunch && savedInstanceState == null) {
             handleIntent(intent)
         }
         setContent {
@@ -272,6 +280,14 @@ class RouteActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (redirectToSafeModeIfNeeded()) return
+        if (intent.action == ACTION_DATA_RESCUE) {
+            pendingIntents.clear()
+            navStack = null
+            rescueLaunch = true
+            return
+        }
+        rescueLaunch = false
         handleIntent(intent)
     }
 
@@ -326,6 +342,28 @@ class RouteActivity : ComponentActivity() {
     fun AppRoutes() {
         val toastState = rememberToasterState()
         val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
+        // 独立根栈：即使设置读盘挂起或失败，也能修复数据；返回时不创建聊天页。
+        if (rescueLaunch) {
+            val startScreen = Screen.DataRescue
+            val rescueStack = rememberNavBackStack(startScreen)
+            CompositionLocalProvider(
+                LocalNavController provides Navigator(rescueStack, onRootBack = { finish() }),
+                LocalSettings provides settings,
+                LocalToaster provides toastState,
+            ) {
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                    NavDisplay(
+                        backStack = rescueStack,
+                        onBack = { finish() },
+                        entryProvider = entryProvider {
+                            entry<Screen.DataRescue> { DataRescuePage() }
+                        },
+                    )
+                    Toaster(state = toastState, modifier = Modifier.align(Alignment.TopCenter))
+                }
+            }
+            return
+        }
         val tts = rememberCustomTtsState()
         val asr = rememberCustomAsrState()
         val eventBus = koinInject<AppEventBus>()

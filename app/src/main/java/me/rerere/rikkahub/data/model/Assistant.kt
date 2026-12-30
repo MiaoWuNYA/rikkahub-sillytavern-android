@@ -155,6 +155,7 @@ data class Assistant(
     val crossWindowMemoryCompressionThresholdChars: Int = 12000,
     // 压缩时保留的最近原文条数
     val crossWindowMemoryTailEntries: Int = 16,
+    val cardImportedAtMillis: Long? = null,
 ) {
     /** 总开关关闭时整张卡的正则都不生效 */
     val effectiveRegexes: List<AssistantRegex>

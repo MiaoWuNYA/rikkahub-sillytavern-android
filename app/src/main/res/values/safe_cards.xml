@@ -1,0 +1,11 @@
+<resources>
+    <string name="safe_cards_title">Recently imported character cards</string>
+    <string name="safe_cards_hint">Up to five recent imports, newest first. Older cards appear in reverse list order. Switching to text disables the card’s web interface and regex rules, keeping its content and chats.</string>
+    <string name="safe_cards_empty">No imported cards found.</string>
+    <string name="safe_cards_unavailable">Could not read the assistant list or selection. Card changes are disabled to protect your data.</string>
+    <string name="safe_cards_downgrade">Switch to text</string>
+    <string name="safe_cards_downgraded">Text only</string>
+    <string name="safe_cards_remove">Remove card</string>
+    <string name="safe_cards_remove_title">Remove %1$s?</string>
+    <string name="safe_cards_remove_warning">This permanently removes the card and its settings. Chats, memories and files stay on the device but may become inaccessible. If this is the current card, another assistant will be selected. Back up your data first.</string>
+</resources>
