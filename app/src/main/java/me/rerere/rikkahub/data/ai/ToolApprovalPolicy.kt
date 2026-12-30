@@ -1,6 +1,9 @@
 package me.rerere.rikkahub.data.ai
 
+import kotlinx.serialization.json.JsonElement
 import me.rerere.ai.ui.ToolApprovalState
+import me.rerere.rikkahub.data.ai.tools.MemoryToolNames
+import me.rerere.rikkahub.data.ai.tools.settingsNeedsApproval
 
 /**
  * 必须由用户当场交互才能完成的工具（HITL，human-in-the-loop）。
@@ -17,5 +20,11 @@ val HITL_TOOL_NAMES = setOf("ask_user")
  * 优先于 `autoApproveAllTools`：自动批准只应作用于普通工具，
  * HITL 工具的语义就是"停下来问用户"，任何设置都不该跳过这一步。
  */
-fun mustWaitForUser(toolName: String, approvalState: ToolApprovalState): Boolean =
-    toolName in HITL_TOOL_NAMES && approvalState is ToolApprovalState.Auto
+fun mustWaitForUser(toolName: String, approvalState: ToolApprovalState, args: JsonElement? = null): Boolean {
+    if (approvalState !is ToolApprovalState.Auto) return false
+    return when (toolName) {
+        in HITL_TOOL_NAMES, in MemoryToolNames.WRITES, "execute_command" -> true
+        "settings_control" -> args == null || settingsNeedsApproval(args)
+        else -> false
+    }
+}

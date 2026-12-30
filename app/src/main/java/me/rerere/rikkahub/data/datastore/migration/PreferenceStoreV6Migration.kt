@@ -1,7 +1,6 @@
 package me.rerere.rikkahub.data.datastore.migration
 
 import androidx.datastore.core.DataMigration
-import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -18,9 +17,13 @@ import me.rerere.rikkahub.utils.JsonInstant
  * 用户改过任一项的群聊保持原样。
  */
 class PreferenceStoreV6Migration : DataMigration<Preferences> {
+    companion object {
+        internal const val VERSION = 6
+    }
+
     override suspend fun shouldMigrate(currentData: Preferences): Boolean {
         val version = currentData[SettingsStore.VERSION]
-        return version == null || version < 6
+        return version == null || version < VERSION
     }
 
     override suspend fun migrate(currentData: Preferences): Preferences {
@@ -28,7 +31,7 @@ class PreferenceStoreV6Migration : DataMigration<Preferences> {
         prefs[SettingsStore.GROUP_CHATS]?.let { json ->
             prefs[SettingsStore.GROUP_CHATS] = migrateGroupChatTurnTaking(json)
         }
-        prefs[SettingsStore.VERSION] = 6
+        prefs[SettingsStore.VERSION] = VERSION
         return prefs.toPreferences()
     }
 

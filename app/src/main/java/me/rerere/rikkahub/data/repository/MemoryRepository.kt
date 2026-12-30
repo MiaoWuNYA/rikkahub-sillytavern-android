@@ -1,13 +1,19 @@
 package me.rerere.rikkahub.data.repository
 
+import androidx.room.withTransaction
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.dao.MemoryDAO
 import me.rerere.rikkahub.data.db.entity.MemoryFileEntity
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.MemoryFile
+
+internal data class MemoryProgressUpdate(val conversationId: String, val expected: String?, val next: String)
 
 sealed interface MemoryWriteResult {
     /** [file] 为 null 表示文件已被删除 */
@@ -29,10 +35,9 @@ class MemoryRepository(private val memoryDAO: MemoryDAO) {
     companion object {
         const val GLOBAL_MEMORY_ID = "__global__"
         const val NEW_FILE_VERSION = "new"
+        // 所有实例、导入和整理提交共用。先拿锁再开事务，避免与前台版本检查交错。
+        internal val writeLock = Mutex()
     }
-
-    // 读取、校验版本、写入必须一起完成，否则两个写入方会互相覆盖
-    private val writeLock = Mutex()
 
     fun getFilesFlow(assistantId: String): Flow<List<MemoryFile>> =
         memoryDAO.getFilesOfAssistantFlow(assistantId).map { entities -> entities.map { it.toMemoryFile() } }
@@ -99,14 +104,50 @@ class MemoryRepository(private val memoryDAO: MemoryDAO) {
         MemoryWriteResult.Success(null)
     }
 
-    suspend fun deleteFilesOfAssistant(assistantId: String) {
+    suspend fun deleteFilesOfAssistant(assistantId: String) = writeLock.withLock {
         memoryDAO.deleteFilesOfAssistant(assistantId)
     }
 
-    suspend fun copyFiles(fromAssistantId: String, toAssistantId: String) {
+    suspend fun copyFiles(fromAssistantId: String, toAssistantId: String) = writeLock.withLock {
         val files = memoryDAO.getFilesOfAssistant(fromAssistantId)
-        if (files.isEmpty()) return
+        if (files.isEmpty()) return@withLock
         memoryDAO.upsertFiles(files.map { it.copy(assistantId = toAssistantId) })
+    }
+
+    /** 只在模型完成后进入事务。整库比较包含新增、删除和同内容但更新时间不同的文件。 */
+    internal suspend fun commitConsolidation(
+        database: AppDatabase,
+        memoryId: String,
+        initial: List<MemoryFile>,
+        staged: List<MemoryFile>,
+        progress: List<MemoryProgressUpdate>,
+    ) {
+        val before = initial.associateBy { it.path }
+        val removed = before.keys - staged.map { it.path }.toSet()
+        val changed = staged.filter { before[it.path] != it }.map {
+            MemoryFileEntity(memoryId, it.path, it.content, it.updatedAt)
+        }
+        currentCoroutineContext().ensureActive()
+        writeLock.withLock {
+            database.withTransaction {
+                currentCoroutineContext().ensureActive()
+                val dao = database.memoryDao()
+                check(dao.getFilesOfAssistant(memoryId).map { it.toMemoryFile() } == initial) {
+                    "记忆库已变化，本次整理已放弃，请重新整理"
+                }
+                for (path in removed) dao.deleteFile(memoryId, path)
+                if (changed.isNotEmpty()) dao.upsertFiles(changed)
+                val checkpoints = database.memoryConsolidationDao()
+                for (entry in progress) {
+                    // 同一毫秒内也能推进；若扫描或另一批已改动进度，连同记忆文件一起回滚。
+                    check(checkpoints.getCursor(entry.conversationId) == entry.expected) {
+                        "对话整理进度已变化，请重新整理"
+                    }
+                    checkpoints.putCursor(entry.conversationId, entry.next)
+                }
+                currentCoroutineContext().ensureActive()
+            }
+        }
     }
 
     private sealed interface Edit {

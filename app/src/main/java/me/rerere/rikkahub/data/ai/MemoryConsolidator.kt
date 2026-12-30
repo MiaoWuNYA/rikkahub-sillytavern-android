@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai
 
+import androidx.room.withTransaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.filterIsInstance
@@ -23,8 +24,6 @@ import me.rerere.common.android.Logging
 import me.rerere.rikkahub.data.ai.prompts.MemoryConsolidationConversation
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryConsolidationInput
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryConsolidationPrompt
-import me.rerere.rikkahub.data.ai.tools.MemoryToolNames
-import me.rerere.rikkahub.data.ai.tools.buildMemoryTools
 import me.rerere.rikkahub.data.ai.tools.createMemoryConversationTools
 import me.rerere.rikkahub.data.ai.tools.dialogueMessages
 import me.rerere.rikkahub.data.ai.tools.memoryWritePath
@@ -33,15 +32,16 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getAssistantById
-import me.rerere.rikkahub.data.db.dao.MemoryConsolidationDAO
-import me.rerere.rikkahub.data.db.entity.MemoryConsolidationEntity
+import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.MemoryFile
 import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.repository.ConversationRepository
+import me.rerere.rikkahub.data.repository.MemoryProgressUpdate
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.memoryId
+import me.rerere.rikkahub.data.sync.MemoryConsolidationSnapshots
+import java.io.File
 import kotlin.uuid.Uuid
 
 private const val TAG = "MemoryConsolidator"
@@ -73,9 +73,11 @@ class MemoryConsolidator(
     private val usageRecorder: UsageRecorder,
     private val memoryRepository: MemoryRepository,
     private val conversationRepo: ConversationRepository,
-    private val consolidationDao: MemoryConsolidationDAO,
+    private val database: AppDatabase,
     private val settingsStore: SettingsStore,
+    private val privateStorage: File,
 ) : MemoryConsolidationWorker {
+    private val consolidationDao = database.memoryConsolidationDao()
 
     override suspend fun pendingOf(conversation: Conversation): PendingMemoryConversation? =
         withContext(Dispatchers.IO) {
@@ -128,7 +130,10 @@ class MemoryConsolidator(
 
     override suspend fun markConsolidated(conversation: Conversation) {
         withContext(Dispatchers.IO) {
-            advance(conversation.id, maxOf(System.currentTimeMillis(), conversation.updateAt.toEpochMilli()))
+            val at = maxOf(System.currentTimeMillis(), conversation.updateAt.toEpochMilli())
+            val id = conversation.id.toString()
+            val previous = consolidationDao.getCursor(id)?.let { MemoryProgress.decode(it) }
+            advance(id, MemoryProgress(maxOf(at, previous?.at ?: 0)), previous)
         }
     }
 
@@ -162,13 +167,13 @@ class MemoryConsolidator(
             .filter { it.assistantId in assistantIds }
             .sortedByDescending { it.updateAt }
             .mapNotNull { conversation ->
-                val pending = loadPendingTurns(conversation)
+                val pending = loadPendingTurns(conversation, recordScanProgress = false)
                 if (pending.turns.isEmpty()) null else Batch(conversation, pending)
             }
             .withinTranscriptBudget()
+        if (batches.isEmpty() && !fullReview) return null
         val files = memoryRepository.getFiles(memoryId)
-        // 没有新的轮次时，只有手动清理且记忆库里有东西才值得调用模型
-        if (batches.isEmpty() && (!fullReview || files.isEmpty())) return null
+        if (batches.isEmpty() && files.isEmpty()) return null
 
         val (model, reasoningLevel) = settings.consolidationModel(
             batches.firstOrNull()?.conversation,
@@ -176,10 +181,10 @@ class MemoryConsolidator(
         )
             ?: error("No model available")
         val providerSetting = model.findProvider(settings.providers) ?: error("Provider not found")
-        // 自动整理只增改；删文件只在用户手动要求清理整个记忆库时才允许
-        val tools = buildMemoryTools(memoryRepository, memoryId)
-            .filter { fullReview || it.name != MemoryToolNames.DELETE } +
-            createMemoryConversationTools(conversationRepo, assistantIds)
+        val staging = consolidationMemoryTools(memoryId, files, fullReview) {
+            MemoryConsolidationSnapshots(privateStorage).save(memoryId, files)
+        }
+        val tools = staging.tools + createMemoryConversationTools(conversationRepo, assistantIds)
         val systemPrompt = buildMemoryConsolidationPrompt(fullReview)
         // 整次整理的每一步用同一个会话 ID，服务端才能命中前面几步的缓存
         val params = backgroundTextGenerationParams(model, Uuid.random(), reasoningLevel)
@@ -217,50 +222,59 @@ class MemoryConsolidator(
         if (finished.reason == AgentFinishReason.StepLimitReached) {
             Logging.log(TAG, "consolidate $memoryId: stopped after $MAX_STEPS steps")
         }
-
-        // 生成中途失败会抛出，走不到这里：进度不推进，下次连同新的轮次一起重试
-        val advanced = batches.filter { batch ->
-            batch.pending.consolidatedThrough?.let { advance(batch.conversation.id, it) } == true
+        val staged = staging.completedFiles(finished) ?: return null
+        val progress = batches.mapNotNull { batch ->
+            batch.pending.consolidatedThrough?.let {
+                MemoryProgressUpdate(batch.conversation.id.toString(), batch.pending.previous?.encode(), it.encode())
+            }
         }
-
-        val steps = finished.message.getTools()
-        val touched = steps.mapNotNull { it.memoryWritePath() }
-            .map { MemoryFile.normalizePath(it) ?: it }
-            .distinct()
-        val remaining = memoryRepository.getFiles(memoryId).associateBy { it.path }
-        return MemoryConsolidationRun(
+        val before = files.associateBy { it.path }
+        val remaining = staged.associateBy { it.path }
+        val changed = staged.filter { before[it.path] != it }
+        val result = MemoryConsolidationRun(
             memoryId = memoryId,
             finishedAt = System.currentTimeMillis(),
             fullReview = fullReview,
-            changedPaths = touched.filter { it in remaining },
-            deletedPaths = touched.filterNot { it in remaining },
-            titles = touched.mapNotNull { path -> remaining[path]?.let { path to it.title } }.toMap(),
-            advancedConversations = advanced.map { it.conversation.id }.toSet(),
+            changedPaths = changed.map { it.path },
+            deletedPaths = before.keys.filterNot { it in remaining },
+            titles = changed.associate { it.path to it.title },
+            advancedConversations = progress.map { Uuid.parse(it.conversationId) }.toSet(),
         )
+        memoryRepository.commitConsolidation(database, memoryId, files, staged, progress)
+        return result
     }
 
-    private suspend fun loadPendingTurns(conversation: Conversation): PendingMemoryTurns {
+    private suspend fun loadPendingTurns(conversation: Conversation, recordScanProgress: Boolean = true): PendingMemoryTurns {
         val messages = conversation.dialogueMessages()
-        val consolidatedAt = consolidationDao.getConsolidatedAt(conversation.id.toString())
-            // 第一次见到这个对话：定下从哪里开始整理并记下来，这之后的轮次一轮都不会被跳过
-            ?: initialMemoryProgress(messages).also { advance(conversation.id, it) }
+        val id = conversation.id.toString()
+        val previous = consolidationDao.getCursor(id)?.let { MemoryProgress.decode(it) }
         val pending = pendingMemoryTurns(
             messages = messages,
             updatedAt = conversation.updateAt.toEpochMilli(),
-            consolidatedAt = consolidatedAt,
+            previous = previous,
+            tailNodeId = conversation.messageNodes.lastOrNull()?.id,
         )
-        // 没有新的轮次（比如只是重新生成了回复）也推进进度，免得每次扫描都把它读出来
-        if (pending.turns.isEmpty()) pending.consolidatedThrough?.let { advance(conversation.id, it) }
+        if (recordScanProgress) {
+            // 首次扫描就固定回看起点，等待模型期间追加的消息不能挤走原先待处理的轮次。
+            val scan = if (pending.turns.isEmpty()) pending.consolidatedThrough else null
+            val next = scan ?: pending.start.takeIf { previous == null }
+            if (next != null) advance(id, next, previous)
+        }
         return pending
     }
 
-    // 返回进度是否写进去了
-    private suspend fun advance(conversationId: Uuid, consolidatedAt: Long): Boolean = runCatching {
-        consolidationDao.upsert(MemoryConsolidationEntity(conversationId.toString(), consolidatedAt))
-    }.onFailure {
-        // 对话在整理期间被删掉时外键约束会拒绝写入
-        Logging.log(TAG, "advance $conversationId: $it")
-    }.isSuccess
+    private suspend fun advance(id: String, next: MemoryProgress, expected: MemoryProgress?) {
+        try {
+            database.withTransaction {
+                if (consolidationDao.getCursor(id) == expected?.encode()) consolidationDao.putCursor(id, next.encode())
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 对话在整理期间被删掉时外键约束会拒绝写入
+            Logging.log(TAG, "advance $id: $e")
+        }
+    }
 }
 
 private class Batch(val conversation: Conversation, val pending: PendingMemoryTurns) {
@@ -340,9 +354,36 @@ internal class PendingMemoryTurns(
     val turns: List<MemoryTurn>,
     /** 还没整理的总轮数，不小于 [turns] 的数量 */
     val totalTurns: Int,
-    /** 整理完 [turns] 后进度应推进到的时间，没有可推进的内容时为 null */
-    val consolidatedThrough: Long?,
+    val previous: MemoryProgress?,
+    val start: MemoryProgress,
+    /** 整理完 [turns] 后的进度，没有可推进的内容时为 null */
+    val consolidatedThrough: MemoryProgress?,
 )
+
+/** 扫描时间用于粗筛，用户消息时间和同毫秒已处理的 ID 用于续批。旧的纯时间进度仍为闭区间。 */
+internal data class MemoryProgress(
+    val at: Long,
+    val userAt: Long = at,
+    val processed: Set<Uuid> = emptySet(),
+    val tailNodeId: Uuid? = null,
+) {
+    fun encode(): String = if (processed.isEmpty()) at.toString() else {
+        "$at:${tailNodeId ?: ""}:$userAt:${processed.joinToString(",")}"
+    }
+
+    companion object {
+        fun decode(value: String): MemoryProgress {
+            value.toLongOrNull()?.let { return MemoryProgress(it) }
+            val (at, tail, userAt, ids) = value.split(':', limit = 4)
+            return MemoryProgress(
+                at = at.toLong(),
+                userAt = userAt.toLong(),
+                processed = ids.split(',').mapTo(linkedSetOf()) { Uuid.parse(it) },
+                tailNodeId = tail.takeIf { it.isNotEmpty() }?.let { Uuid.parse(it) },
+            )
+        }
+    }
+}
 
 // 按用户消息切成轮；压缩检查点是模型写的摘要，不是用户说的话
 private fun memoryTurnsOf(messages: List<UIMessage>): List<MemoryTurn> {
@@ -365,14 +406,23 @@ private val MemoryTurn.hasUserText: Boolean get() = userMessage.toText().isNotBl
 internal fun initialMemoryProgress(
     messages: List<UIMessage>,
     timeZone: TimeZone = TimeZone.currentSystemDefault(),
-): Long {
-    val first = memoryTurnsOf(messages).filter { it.hasUserText }.takeLast(MAX_TURNS_PER_CONVERSATION).firstOrNull()
-        ?: return 0
-    return first.userMessage.createdAt.toInstant(timeZone).toEpochMilliseconds() - 1
+): MemoryProgress = memoryTurnsOf(messages).initialProgress(timeZone)
+
+private fun List<MemoryTurn>.initialProgress(timeZone: TimeZone): MemoryProgress {
+    val turns = filter { it.hasUserText }
+    if (turns.isEmpty()) return MemoryProgress(0)
+    val start = (turns.size - MAX_TURNS_PER_CONVERSATION).coerceAtLeast(0)
+    val at = turns[start].userMessage.createdAt.toInstant(timeZone).toEpochMilliseconds()
+    val skipped = turns.subList(0, start).filter {
+        it.userMessage.createdAt.toInstant(timeZone).toEpochMilliseconds() == at
+    }
+    return if (skipped.isEmpty()) MemoryProgress(at - 1) else {
+        MemoryProgress(at - 1, at, skipped.mapTo(linkedSetOf()) { it.userMessage.id })
+    }
 }
 
 /**
- * 从 [messages]（当前分支上用户和助手的消息）里找出 [consolidatedAt] 之后新增的轮次。
+ * 从当前分支里找出 [previous] 之后新增的轮次。同一毫秒按对话顺序取，按用户消息 ID 去重。
  *
  * 按用户消息的创建时间判断而不是按下标：重新生成不会改用户消息的时间，所以不会重复整理；
  * 编辑用户消息会产生一条新消息，会被当作新的一轮。
@@ -380,39 +430,43 @@ internal fun initialMemoryProgress(
 internal fun pendingMemoryTurns(
     messages: List<UIMessage>,
     updatedAt: Long,
-    consolidatedAt: Long,
+    previous: MemoryProgress?,
+    tailNodeId: Uuid? = messages.lastOrNull()?.id,
     timeZone: TimeZone = TimeZone.currentSystemDefault(),
 ): PendingMemoryTurns {
     fun UIMessage.time() = createdAt.toInstant(timeZone).toEpochMilliseconds()
 
     val turns = memoryTurnsOf(messages)
-    var pending = turns.filter { it.userMessage.time() > consolidatedAt }
-    var consolidatedThrough = maxOf(updatedAt, turns.lastOrNull()?.messages?.last()?.value?.time() ?: 0)
+    val start = previous ?: turns.initialProgress(timeZone)
     val last = turns.lastOrNull()
-    if (last != null && !last.isFinished) {
-        // 最后一轮还没结束：留到下次，进度停在它前面
-        pending = pending.filter { it !== last }
-        consolidatedThrough = last.userMessage.time() - 1
-    }
-
-    pending = pending.filter { it.hasUserText }
+    // 编辑和导入可能打乱时间顺序；稳定排序让同毫秒的轮次仍按原顺序进入模型。
+    val candidates = turns.filter { turn ->
+        val time = turn.userMessage.time()
+        (time > start.userAt ||
+            (time == start.userAt && start.processed.isNotEmpty() && turn.userMessage.id !in start.processed)) &&
+            turn.hasUserText
+    }.sortedBy { it.userMessage.time() }
+    val pending = candidates.takeWhile { it !== last || it.isFinished }
     val batch = pending.take(MAX_TURNS_PER_CONVERSATION)
-    if (batch.isNotEmpty()) {
-        val batchEnd = batch.last().userMessage.time()
-        // 积压超过一次能处理的量（比如模型连续失败）时从最早的开始，进度只推进到这一批为止，
-        // 剩下的留给下一次；如果直接推进到对话末尾，没交给模型的轮次就再也不会被整理了
-        pending.drop(batch.size).firstOrNull { it.userMessage.time() > batchEnd }?.let { next ->
-            consolidatedThrough = next.userMessage.time() - 1
-        }
-        // 交给模型的轮次一定要算整理过。时间相同的轮次靠进度分不开（导入的对话可能整段都是同一个时间），
-        // 进度停在它们前面的话就推不动了，同一批会被一遍遍地整理
-        consolidatedThrough = maxOf(consolidatedThrough, batchEnd)
+    // 下一轮可能还在等回复。扫描时间留在它之前；若跨批同毫秒，保留前几批已经完成的 ID。
+    val next = candidates.getOrNull(batch.size)?.userMessage?.time()
+    val userAt = next ?: batch.lastOrNull()?.userMessage?.time() ?: start.userAt
+    val processed = linkedSetOf<Uuid>()
+    if (userAt == start.userAt) processed += start.processed
+    batch.filter { it.userMessage.time() == userAt }.mapTo(processed) { it.userMessage.id }
+    val at = if (next != null) next - 1 else {
+        maxOf(start.at, updatedAt, last?.messages?.last()?.value?.time() ?: 0, userAt)
+    }
+    val through = if (processed.isEmpty()) MemoryProgress(at) else {
+        MemoryProgress(at, userAt, processed, tailNodeId.takeIf { next == null })
     }
 
     return PendingMemoryTurns(
         turns = batch,
         totalTurns = pending.size,
-        consolidatedThrough = consolidatedThrough.takeIf { it > consolidatedAt },
+        previous = previous,
+        start = start,
+        consolidatedThrough = through.takeIf { it != start },
     )
 }
 

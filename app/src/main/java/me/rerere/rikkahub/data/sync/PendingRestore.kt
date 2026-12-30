@@ -52,19 +52,21 @@ internal class PendingRestore(
             }
         }
         try {
+            val settings = File(pending, "settings.json")
             entries.forEach { entry ->
                 val target = targetFile(entry.path)
                 val original = File(pending, "originals/${entry.path}")
                 val source = File(pending, "payload/${entry.path}")
                 if (entry.install && !source.exists()) {
-                    // A previous process already moved this source into place.
-                    check(target.isFile) { "Interrupted restore is missing ${entry.path}" }
+                    // A previous process can only have installed this after saving the old file.
+                    check(target.isFile && (!entry.hadOriginal || original.isFile)) {
+                        "Interrupted restore is missing ${entry.path}"
+                    }
                 } else {
                     if (entry.hadOriginal && !original.exists()) move(target, original)
                     if (entry.install) move(source, target)
                 }
             }
-            val settings = File(pending, "settings.json")
             if (settings.isFile) restoreSettings(settings.readText())
         } catch (e: Exception) {
             try {
@@ -92,16 +94,27 @@ internal class PendingRestore(
             it.relativeTo(payload).invariantSeparatorsPath
         }.toList().sorted()
         val entries = paths.map { path ->
-            RestoreEntry(path, install = true, hadOriginal = targetFile(path).exists())
+            RestoreEntry(path, install = true, hadOriginal = hasOriginalFile(path))
         }.toMutableList()
         if (paths.contains("database/${databaseFile.name}")) {
             // The new database is standalone. Keep the old DB's sidecars with the old DB only.
             for (suffix in listOf("-wal", "-shm", "-journal")) {
                 val path = "database/${databaseFile.name}$suffix"
-                entries.add(0, RestoreEntry(path, install = false, hadOriginal = targetFile(path).exists()))
+                entries.add(0, RestoreEntry(path, install = false, hadOriginal = hasOriginalFile(path)))
             }
         }
         return entries
+    }
+
+    private fun hasOriginalFile(path: String): Boolean {
+        val target = targetFile(path)
+        if (target.exists()) {
+            require(target.isFile) { "Restore would replace a directory: $path" }
+            return true
+        }
+        val ancestor = generateSequence(target.parentFile) { it.parentFile }.firstOrNull { it.exists() }
+        require(ancestor?.isDirectory == true) { "Restore parent is not a directory: $path" }
+        return false
     }
 
     private fun rollback(entries: List<RestoreEntry>) {
@@ -109,7 +122,10 @@ internal class PendingRestore(
             val target = targetFile(entry.path)
             val original = File(pending, "originals/${entry.path}")
             val source = File(pending, "payload/${entry.path}")
-            if (entry.install && !source.exists() && target.exists()) move(target, source)
+            // A vanished staging file alone is not evidence that the live original was replaced.
+            if (entry.install && !source.exists() && target.exists() && (!entry.hadOriginal || original.isFile)) {
+                move(target, source)
+            }
             if (original.exists()) move(original, target)
         }
     }

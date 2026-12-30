@@ -3,6 +3,8 @@ package me.rerere.rikkahub.data.datastore.migration
 import android.util.Log
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import me.rerere.rikkahub.utils.JsonInstant
 
@@ -16,6 +18,9 @@ private const val TAG = "SettingsJsonMigrator"
  * 此工具类负责在反序列化前对旧格式的 JSON 执行等价的迁移操作。
  */
 object SettingsJsonMigrator {
+    // 备份与恢复后的 DataStore 共用同一迁移版本。
+    internal const val VERSION_KEY = "settingsVersion"
+    internal const val CURRENT_VERSION = PreferenceStoreV6Migration.VERSION
 
     /**
      * 对 settings JSON 字符串依次应用所有版本的迁移。
@@ -65,22 +70,6 @@ object SettingsJsonMigrator {
                 }
             }
 
-            // V5: 删除旧版把角色卡内嵌世界书物化出的外置书（isCharacterBook=true）及其绑定，
-            //     避免恢复旧备份后同一份内容以两个 id 重复注入
-            val lorebooksElement = root["lorebooks"]
-            if (lorebooksElement != null) {
-                val lorebooksJson = JsonInstant.encodeToString(lorebooksElement)
-                val removedIds = characterBookIds(lorebooksJson)
-                if (removedIds.isNotEmpty()) {
-                    root["lorebooks"] = JsonInstant.parseToJsonElement(stripCharacterBooks(lorebooksJson))
-                    root["assistants"]?.let { assistants ->
-                        root["assistants"] = JsonInstant.parseToJsonElement(
-                            stripLorebookIds(JsonInstant.encodeToString(assistants), removedIds)
-                        )
-                    }
-                }
-            }
-
             // V4: 移除 assistants 的 allowConversationPromptInjection 开关
             root["assistants"]?.let { element ->
                 val migrated = migrateAssistantsConversationInjections(JsonInstant.encodeToString(element))
@@ -90,6 +79,16 @@ object SettingsJsonMigrator {
             // V5: 提供商的余额查询 balanceOption 改成自定义额度查询 quotaQuery
             (root["providers"] as? JsonArray)?.let { providers ->
                 root["providers"] = JsonArray(providers.map(::migrateProviderQuotaQuery))
+            }
+
+            // 无版本标记的旧备份沿用旧逻辑；V6 起用户也可能主动选回旧默认值。
+            val version = (root[VERSION_KEY] as? JsonPrimitive)?.intOrNull ?: 0
+            if (version < PreferenceStoreV6Migration.VERSION) {
+                (root["groupChats"] as? JsonArray)?.let { groups ->
+                    val migrated = migrateGroupChatTurnTaking(JsonInstant.encodeToString(groups))
+                    root["groupChats"] = JsonInstant.parseToJsonElement(migrated)
+                }
+                root[VERSION_KEY] = JsonPrimitive(PreferenceStoreV6Migration.VERSION)
             }
 
             JsonInstant.encodeToString(JsonObject(root))

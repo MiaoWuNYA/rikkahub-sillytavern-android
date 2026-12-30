@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.db.migrations
 
 import androidx.sqlite.db.SupportSQLiteDatabase
+import java.nio.charset.CharacterCodingException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -8,6 +9,101 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.jsonPrimitiveOrNull
+
+private const val JSON_CHUNK_BYTES = 128 * 1024
+
+internal enum class MigrationJsonColumn(private val table: String, private val column: String) {
+    LEGACY_MESSAGES("ConversationEntity", "messages"),
+    NODES("ConversationEntity", "nodes"),
+    NODE_MESSAGES("message_node", "messages");
+
+    fun forEachRow(db: SupportSQLiteDatabase, process: (id: String, json: String) -> Unit) {
+        db.query("SELECT id, length(CAST($column AS BLOB)) FROM $table").use { rows ->
+            while (rows.moveToNext()) {
+                val id = rows.getString(0)
+                process(id, readJson(db, id, rows.getInt(1)))
+            }
+        }
+    }
+
+    internal fun readJson(db: SupportSQLiteDatabase, id: String, byteCount: Int): String {
+        // 限制进入 CursorWindow 的字节数，拼齐后再解码跨片段的 UTF-8 字符。
+        val bytes = ByteArray(byteCount)
+        var offset = 0
+        while (offset < byteCount) {
+            val size = minOf(JSON_CHUNK_BYTES, byteCount - offset)
+            db.query(
+                "SELECT substr(CAST($column AS BLOB), ?, ?) FROM $table WHERE id = ?",
+                arrayOf<Any>(offset + 1, size, id)
+            ).use { cursor ->
+                check(cursor.moveToFirst()) { "Missing row $table/$id" }
+                val chunk = cursor.getBlob(0)
+                check(chunk.size == size) { "Incomplete $table.$column for $id at byte $offset" }
+                chunk.copyInto(bytes, offset)
+            }
+            offset += size
+        }
+        return bytes.decodeSqliteJsonStrict()
+    }
+}
+
+/**
+ * 严格 UTF-8 解码，并无损兼容旧版 Android SQLite 留下的 3 字节 CESU-8 孤立代理对（ED A0 80..ED BF BF）：
+ * - 合法 UTF-8 走零拷贝快路径；
+ * - 合法 3 字节 CESU-8 代理码元还原为精确 UTF-16 Char（绝不静默替换成 U+FFFD）；
+ * - 任何其他非法/截断字节序列抛出 CharacterCodingException。
+ */
+internal fun ByteArray.decodeSqliteJsonStrict(): String {
+    try {
+        return decodeToString(throwOnInvalidSequence = true)
+    } catch (_: CharacterCodingException) {
+        // 回退到逐字节严格 UTF-8 + 3 字节 CESU-8 代理码元无损解码
+    }
+    val sb = StringBuilder(size)
+    var i = 0
+    while (i < size) {
+        val b0 = this[i].toInt() and 0xFF
+        when {
+            b0 < 0x80 -> {
+                sb.append(b0.toChar())
+                i++
+            }
+            b0 in 0xC2..0xDF -> {
+                if (i + 1 >= size) throw CharacterCodingException()
+                val b1 = this[i + 1].toInt() and 0xFF
+                if ((b1 and 0xC0) != 0x80) throw CharacterCodingException()
+                sb.append((((b0 and 0x1F) shl 6) or (b1 and 0x3F)).toChar())
+                i += 2
+            }
+            b0 in 0xE0..0xEF -> {
+                if (i + 2 >= size) throw CharacterCodingException()
+                val b1 = this[i + 1].toInt() and 0xFF
+                val b2 = this[i + 2].toInt() and 0xFF
+                if ((b1 and 0xC0) != 0x80 || (b2 and 0xC0) != 0x80) throw CharacterCodingException()
+                if (b0 == 0xE0 && b1 < 0xA0) throw CharacterCodingException()
+                val codeUnit = ((b0 and 0x0F) shl 12) or ((b1 and 0x3F) shl 6) or (b2 and 0x3F)
+                sb.append(codeUnit.toChar())
+                i += 3
+            }
+            b0 in 0xF0..0xF4 -> {
+                if (i + 3 >= size) throw CharacterCodingException()
+                val b1 = this[i + 1].toInt() and 0xFF
+                val b2 = this[i + 2].toInt() and 0xFF
+                val b3 = this[i + 3].toInt() and 0xFF
+                if ((b1 and 0xC0) != 0x80 || (b2 and 0xC0) != 0x80 || (b3 and 0xC0) != 0x80) {
+                    throw CharacterCodingException()
+                }
+                val cp = ((b0 and 0x07) shl 18) or ((b1 and 0x3F) shl 12) or ((b2 and 0x3F) shl 6) or (b3 and 0x3F)
+                if (cp < 0x10000 || cp > 0x10FFFF) throw CharacterCodingException()
+                sb.append(Character.highSurrogate(cp))
+                sb.append(Character.lowSurrogate(cp))
+                i += 4
+            }
+            else -> throw CharacterCodingException()
+        }
+    }
+    return sb.toString()
+}
 
 internal val partTypeMapping = mapOf(
     "Text" to "text",

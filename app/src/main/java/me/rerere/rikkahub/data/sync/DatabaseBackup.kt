@@ -10,13 +10,16 @@ import me.rerere.rikkahub.data.db.AppDatabaseSchema
 import me.rerere.rikkahub.data.db.DatabaseSchemaReconciler
 import me.rerere.rikkahub.data.db.SQLiteConfiguration
 import me.rerere.rikkahub.data.db.migrations.AppDatabaseMigrations
+import me.rerere.rikkahub.data.db.migrations.decodeSqliteJsonStrict
 import java.io.File
 
 internal object DatabaseBackup {
     private const val TAG = "DatabaseBackup"
+    private const val MESSAGE_CHUNK_BYTES = 128 * 1024
 
     const val ARCHIVE_DATABASE = "rikka_hub.db"
     const val WAL = "rikka_hub-wal"
+    val WAL_NAMES = setOf(WAL, "$ARCHIVE_DATABASE-wal")
     const val SHM = "rikka_hub-shm"
 
     /** VACUUM INTO includes committed WAL contents in a consistent, standalone snapshot. */
@@ -51,12 +54,12 @@ internal object DatabaseBackup {
         val target = AppDatabaseSchema.VERSION
         open(context, databaseFile, SQLiteDatabase.OPEN_READWRITE) { database ->
             val from = database.version
-            // 别的发行版（上游 rikkahub）的版本号可能比本地高。本地没有它的新结构，但迁移链是为了
-            // 「本地旧库」写的，从更高版本往回跑只会读到不存在的列，所以跳过迁移，由下面的一致性
-            // 对齐把结构收敛到当前 schema：本地缺的表/列补上，多出来的删掉。
-            if (from > target) {
-                Log.w(TAG, "Backup database is v$from, newer than v$target; aligning schema instead of migrating")
+            // Reject unsupported future schemas before migrations or reconciliation mutate the staged copy.
+            require(from <= target) {
+                "Unsupported backup database schema v$from (current v$target)"
             }
+            // Check the source before migrations or reconciliation can create empty replacement tables.
+            requireCoreTables(from) { tableExists(database, it) }
             if (from < target) {
                 Log.i(TAG, "Restoring backup database from v$from to v$target")
                 val path = AppDatabaseMigrations.path(from, target)
@@ -68,6 +71,16 @@ internal object DatabaseBackup {
                 }
             }
             DatabaseSchemaReconciler.reconcile(database)
+            // Room 的兼容兜底可以容忍索引等差异，但不能让 DAO 读到缺列的表。
+            for (table in AppDatabaseSchema.TABLES) {
+                val columns = database.query("PRAGMA table_info(`${table.name}`)").use { cursor ->
+                    val name = cursor.getColumnIndexOrThrow("name")
+                    buildSet { while (cursor.moveToNext()) add(cursor.getString(name).lowercase()) }
+                }
+                for ((name, _) in table.columns) {
+                    require(name.lowercase() in columns) { "Backup database is missing ${table.name}.$name" }
+                }
+            }
             dropUnreadableMessages(database, json)
             database.version = target
             database.execSQL("DROP TABLE IF EXISTS room_master_table")
@@ -86,10 +99,14 @@ internal object DatabaseBackup {
     private fun dropUnreadableMessages(database: SupportSQLiteDatabase, json: Json) {
         if (!tableExists(database, "message_node")) return
         val updates = mutableListOf<Pair<String, String>>()
-        database.query("SELECT id, messages FROM message_node").use { cursor ->
+        database.query(
+            "SELECT id, length(CAST(messages AS BLOB)), substr(CAST(messages AS BLOB), 1, $MESSAGE_CHUNK_BYTES) FROM message_node"
+        ).use { cursor ->
             while (cursor.moveToNext()) {
                 val id = cursor.getString(0) ?: continue
-                val messages = cursor.getString(1) ?: continue
+                val size = cursor.getInt(1)
+                if (size == 0) continue
+                val messages = readMessages(database, id, size, cursor.getBlob(2))
                 val sanitized = ForeignBackupCompat.sanitizeMessagesJson(messages, json) ?: continue
                 updates.add(id to sanitized)
             }
@@ -105,6 +122,37 @@ internal object DatabaseBackup {
             database.endTransaction()
         }
         Log.w(TAG, "清理了 ${updates.size} 条消息里本地不支持的内容")
+    }
+
+    private fun readMessages(database: SupportSQLiteDatabase, id: String, size: Int, first: ByteArray): String {
+        // 常规消息只需一次查询；跨块的 UTF-8 字符必须在拼齐后解码。
+        check(first.size == minOf(size, MESSAGE_CHUNK_BYTES)) { "Incomplete message node $id" }
+        if (first.size == size) return first.decodeSqliteJsonStrict()
+        val bytes = ByteArray(size)
+        first.copyInto(bytes)
+        var offset = first.size
+        while (offset < size) {
+            val count = minOf(MESSAGE_CHUNK_BYTES, size - offset)
+            database.query(
+                "SELECT substr(CAST(messages AS BLOB), ?, ?) FROM message_node WHERE id = ?",
+                arrayOf<Any>(offset + 1, count, id),
+            ).use { cursor ->
+                check(cursor.moveToFirst()) { "Missing message node $id" }
+                val chunk = cursor.getBlob(0)
+                check(chunk.size == count) { "Incomplete message node $id at byte $offset" }
+                chunk.copyInto(bytes, offset)
+            }
+            offset += count
+        }
+        return bytes.decodeSqliteJsonStrict()
+    }
+
+    internal fun requireCoreTables(version: Int, hasTable: (String) -> Boolean) {
+        require(hasTable("ConversationEntity")) { "Backup database is missing ConversationEntity" }
+        // Migration_11_12 moved the embedded conversation nodes into their own table.
+        if (version >= 12) {
+            require(hasTable("message_node")) { "Backup database v$version is missing message_node" }
+        }
     }
 
     private fun tableExists(database: SupportSQLiteDatabase, name: String): Boolean =

@@ -54,6 +54,7 @@ fun ImportExportTab(
     val selectedBackupItems by vm.localBackupItems.collectAsStateWithLifecycle()
     var isExporting by remember { mutableStateOf(false) }
     var isRestoring by remember { mutableStateOf(false) }
+    var isImportingMemory by remember { mutableStateOf(false) }
     var showImportConfirmDialog by remember { mutableStateOf(false) }
     var deepSeekImportResult by remember { mutableStateOf<DeepSeekImportResult?>(null) }
 
@@ -288,6 +289,8 @@ fun ImportExportTab(
                 },
             )
         }
+
+        MemoryImportSection(vm, isRestoring || isImportingMemory) { isImportingMemory = it }
 
         CardGroup(
             title = { Text(stringResource(R.string.backup_page_import_from_other_app)) },
