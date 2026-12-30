@@ -173,6 +173,8 @@ private fun findPanelSpans(text: String): List<PanelSpan> {
         val name = TAG_NAME_OF.find(text, start)?.groupValues?.getOrNull(1) ?: return@forEach
         val end = findBalancedTagEnd(text, start, name).let { if (it < 0) text.length else it }
         if (end <= start) return@forEach
+        // 围栏面板先入表；裸标签不能跨过它，否则后续切正文时会产生反向区间。
+        if (spans.any { start < it.end && end > it.start }) return@forEach
         val html = text.substring(start, end)
         if (!shouldSplitAsPanel(html)) return@forEach
         spans += PanelSpan(start, end, html)
@@ -208,6 +210,7 @@ fun splitMixedMessagePieces(text: String): List<MixedContentPiece> {
     var cursor = 0
     var panelIndex = 0
     for (span in spans) {
+        if (span.start < cursor || span.end <= span.start || span.end > normalized.length) continue
         val prose = normalized.substring(cursor, span.start).trimCardEdges()
         if (prose.isNotEmpty()) pieces += MixedContentPiece.MarkdownBody(prose, pieces.size)
         pieces += MixedContentPiece.HtmlPanel(
