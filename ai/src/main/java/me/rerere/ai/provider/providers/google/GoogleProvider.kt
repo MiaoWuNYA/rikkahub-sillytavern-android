@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonArrayBuilder
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -54,6 +55,7 @@ import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.finishWarning
 import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.KeyRoulette
@@ -65,7 +67,6 @@ import me.rerere.ai.util.logRequestBody
 import me.rerere.ai.util.logResponseContent
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.mergeCustomHeaders
-import me.rerere.ai.util.removeElements
 import me.rerere.ai.util.stringSafe
 import me.rerere.common.http.await
 import me.rerere.common.http.jsonPrimitiveOrNull
@@ -84,6 +85,38 @@ import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
 private const val TAG = "GoogleProvider"
+private const val PARALLEL_CALLS = "google_parallel_function_ids"
+
+private val unsupportedSchemaKeys = setOf(
+    "const", "exclusiveMaximum", "exclusiveMinimum", "format", "additionalProperties",
+    "propertyNames", "enum", "deprecated",
+)
+
+internal fun JsonElement.googleToolSchema(): JsonElement = when (this) {
+    is JsonArray -> JsonArray(map { it.googleToolSchema() })
+    is JsonObject -> JsonObject(filterKeys { it !in unsupportedSchemaKeys }.mapValues { (key, value) ->
+        when (key) {
+            "properties", "patternProperties", "definitions", "\$defs", "dependentSchemas" ->
+                if (value is JsonObject) JsonObject(value.mapValues { it.value.googleToolSchema() }) else value
+            "default", "example", "examples" -> value
+            else -> value.googleToolSchema()
+        }
+    })
+    else -> this
+}
+
+// SSE part indices restart in each frame. Record only calls actually seen together,
+// before StreamChunkHandler folds the later server result into its call.
+internal fun List<StreamChunk>.markGoogleParallelCalls(): List<StreamChunk> {
+    val server = singleOrNull { it is StreamChunk.ServerToolStart } as? StreamChunk.ServerToolStart ?: return this
+    val calls = filterIsInstance<StreamChunk.ToolCallStart>()
+    if (calls.isEmpty() || any { it is StreamChunk.ServerToolEnd }) return this
+    val ids = JsonArray(calls.map { JsonPrimitive(it.id) })
+    return map {
+        if (it === server) server.copy(metadata = JsonObject(server.metadata.orEmpty() + (PARALLEL_CALLS to ids)))
+        else it
+    }
+}
 
 class GoogleProvider(private val client: OkHttpClient, context: Context? = null) : Provider<ProviderSetting.Google> {
     private val keyRoulette = if (context != null) KeyRoulette.lru(context) else KeyRoulette.default()
@@ -302,7 +335,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
                 try {
                     val result = decoder.accept(SseEvent(id = id, event = type, data = data))
-                    sendChunks(result.chunks)
+                    sendChunks(result.chunks.markGoogleParallelCalls())
                     if (result.completed) close()
                 } catch (e: Throwable) {
                     Log.e(TAG, "Failed to parse stream event", e)
@@ -401,7 +434,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 // 服务端默认（思考照开），必须显式下发关闭参数
                 val level = if (params.disableReasoning) ReasoningLevel.OFF else params.reasoningLevel
                 put("thinkingConfig", buildJsonObject {
-                    put("includeThoughts", true)
+                    put("includeThoughts", level != ReasoningLevel.OFF)
 
                     val isGeminiPro =
                         params.model.modelId.contains(Regex("2\\.5.*pro", RegexOption.IGNORE_CASE))
@@ -424,7 +457,6 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                             ReasoningLevel.OFF -> {
                                 if (!isGeminiPro) {
                                     put("thinkingBudget", 0)
-                                    put("includeThoughts", false)
                                 }
                             }
 
@@ -462,18 +494,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                                     put("description", JsonPrimitive(tool.description))
                                     put(
                                         key = "parameters",
-                                        element = json.encodeToJsonElement(tool.parameters())
-                                            .removeElements(
-                                                listOf(
-                                                    "const",
-                                                    "exclusiveMaximum",
-                                                    "exclusiveMinimum",
-                                                    "format",
-                                                    "additionalProperties",
-                                                    "propertyNames",
-                                                    "enum",
-                                                )
-                                            )
+                                        element = json.encodeToJsonElement(tool.parameters()).googleToolSchema()
                                     )
                                 })
                             }
@@ -552,8 +573,12 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         val role = googleRoleToCommonRole(
             message["role"]?.jsonPrimitive?.contentOrNull ?: "model"
         )
-        val content = message["content"]?.jsonObject ?: error("No content")
-        val parts = parseMessageParts(content["parts"]?.jsonArray)
+        val content = message["content"] as? JsonObject
+        // Blocked candidates may contain only a finishReason and safety ratings.
+        if (content == null && message["finishReason"]?.jsonPrimitive?.contentOrNull.finishWarning() == null) {
+            error("No content")
+        }
+        val parts = parseMessageParts(content?.get("parts")?.jsonArray)
 
         val groundingMetadata = message["groundingMetadata"]?.jsonObject
         logResponseContent(TAG) { "parseMessage: $groundingMetadata" }
@@ -800,15 +825,26 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         val groups = groupPartsByToolBoundary(message.parts)
         val partsBuffer = mutableListOf<JsonObject>()
 
-        for (group in groups) {
+        for ((index, group) in groups.withIndex()) {
+            val previous = groups.getOrNull(index - 1)
+            val next = groups.getOrNull(index + 1)
             when (group) {
                 is PartGroup.Content -> {
-                    group.parts.flatMap { it.toGoogleParts() }.forEach { partsBuffer.add(it) }
+                    group.parts.forEachIndexed { i, part ->
+                        // Replay a matched server pair with its adjacent function calls below.
+                        if (i == 0 && part.parallelServerParts(previous) != null) return@forEachIndexed
+                        if (i == group.parts.lastIndex && part.parallelServerParts(next) != null) return@forEachIndexed
+                        partsBuffer.addAll(part.toGoogleParts())
+                    }
                 }
 
                 is PartGroup.Tools -> {
-                    // 添加 functionCall 到 parts 缓冲
+                    val before = (previous as? PartGroup.Content)?.parts?.lastOrNull()?.parallelServerParts(group)
+                    val after = (next as? PartGroup.Content)?.parts?.firstOrNull()?.parallelServerParts(group)
+                    before?.let { partsBuffer.add(it.first()) }
                     group.tools.forEach { partsBuffer.add(it.toFunctionCallPart()) }
+                    before?.let { partsBuffer.add(it.last()) }
+                    after?.let { partsBuffer.addAll(it) }
 
                     // 输出 model 消息
                     add(buildJsonObject {
@@ -1000,6 +1036,13 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 }
             })
         }
+
+    private fun UIMessagePart.parallelServerParts(group: PartGroup?): List<JsonObject>? {
+        if (this !is UIMessagePart.ServerTool || group !is PartGroup.Tools) return null
+        val ids = metadata?.get(PARALLEL_CALLS) as? JsonArray ?: return null
+        if (ids != JsonArray(group.tools.map { JsonPrimitive(it.toolCallId) })) return null
+        return toGoogleServerToolParts().takeIf { it.size == 2 }
+    }
 
     private fun UIMessagePart.ServerTool.toGoogleServerToolParts(): List<JsonObject> {
         val metadata = metadataAs<ServerToolMetadata>()

@@ -77,9 +77,6 @@ import kotlin.time.Clock
 
 private const val TAG = "ChatCompletionsAPI"
 
-/** 中转站 response 前缀：要求其后紧跟空白/冒号/结尾/中日韩字符，避免误伤 "responses" 等英文单词。 */
-private val RESPONSE_PREFIX_REGEX = Regex("(?i)^response(?=\\s|:|\$|[\\u4e00-\\u9fff\\u3040-\\u30ff])\\s*:?\\s*")
-
 class ChatCompletionsAPI(
     private val client: OkHttpClient,
     private val keyRoulette: KeyRoulette
@@ -170,17 +167,14 @@ class ChatCompletionsAPI(
             ?: "unknown"
         val usage = parseTokenUsage(bodyJson["usage"] as? JsonObject)
 
-        var parsedMessage = when {
+        // 由调用方合并 finishReason 和工具历史后统一执行 fixProxyPromotedReply。
+        val parsedMessage = when {
             message != null -> parseMessage(message)
             textFallback != null -> UIMessage(
                 role = MessageRole.ASSISTANT,
                 parts = if (textFallback.isNotEmpty()) listOf(UIMessagePart.Text(textFallback)) else emptyList(),
             )
             else -> throw Exception("message is null")
-        }
-        // 中转站兼容：修复 Gemini reasoning_content 吞掉正文
-        if (params.enableProxyFix) {
-            parsedMessage = fixProxyGeminiContent(parsedMessage)
         }
 
         TextGenerationResult(
@@ -228,7 +222,7 @@ class ChatCompletionsAPI(
             }
         }
 
-        var parsedMessage = UIMessage(
+        val parsedMessage = UIMessage(
             role = MessageRole.ASSISTANT,
             parts = buildList {
                 if (reasoningBuffer.isNotEmpty()) {
@@ -245,9 +239,6 @@ class ChatCompletionsAPI(
                 }
             },
         )
-        if (params.enableProxyFix) {
-            parsedMessage = fixProxyGeminiContent(parsedMessage)
-        }
 
         return TextGenerationResult(
             id = responseId,
@@ -302,7 +293,10 @@ class ChatCompletionsAPI(
         // just for debugging response body
         // println(client.newCall(request).await().body?.string())
 
-        val decoder = ChatCompletionsStreamDecoder(enableProxyFix = params.enableProxyFix)
+        val decoder = ChatCompletionsStreamDecoder(
+            enableProxyFix = params.enableProxyFix,
+            toolNames = params.tools.map { it.name }.toSet(),
+        )
 
         fun sendChunks(chunks: Iterable<StreamChunk>) {
             chunks.forEach { chunk ->
@@ -330,25 +324,23 @@ class ChatCompletionsAPI(
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                var exception = t
-
-                t?.printStackTrace()
-                println("[onFailure] 发生错误: ${t?.javaClass?.name} ${t?.message} / $response")
-
-                val bodyRaw = response?.body?.stringSafe()
-                    ?: response?.takeIf { !it.isSuccessful }?.let { runCatching { it.body.string() }.getOrNull() }
+                if (t != null) {
+                    close(t)
+                    return
+                }
+                var exception: Throwable? = null
+                var bodyRaw: String? = null
                 try {
+                    bodyRaw = response?.body?.stringSafe() ?: response?.takeUnless { it.isSuccessful }?.body?.string()
                     if (!bodyRaw.isNullOrBlank()) {
                         val bodyElement = Json.parseToJsonElement(bodyRaw)
                         logResponseContent(TAG) { "onFailure: $bodyElement" }
                         exception = bodyElement.parseErrorDetail()
                         Log.i(TAG, "onFailure: $exception")
-                    } else if (exception == null && response != null && !response.isSuccessful) {
+                    } else if (response != null) {
                         exception = Exception("HTTP ${response.code} ${response.message} (${request.url})".trim())
                     }
                 } catch (e: Throwable) {
-                    Log.w(TAG, "onFailure: failed to parse from $bodyRaw")
-                    e.printStackTrace()
                     val statusPart = listOfNotNull(
                         response?.code?.let { "HTTP $it" },
                         response?.message?.takeIf { it.isNotBlank() },
@@ -360,10 +352,10 @@ class ChatCompletionsAPI(
                             "(${request.url})",
                             preview.takeIf { it.isNotBlank() },
                         ).joinToString(": "),
-                        t,
+                        e,
                     )
                 } finally {
-                    close(exception)
+                    close(exception ?: Exception("Stream failed"))
                 }
             }
 
@@ -784,16 +776,14 @@ class ChatCompletionsAPI(
     ) {
         val groups = groupPartsByToolBoundary(message.parts)
         val contentBuffer = mutableListOf<UIMessagePart>()
-        var reasoningPart: UIMessagePart.Reasoning? = null
+        val reasoningParts = mutableListOf<UIMessagePart.Reasoning>()
 
         for (group in groups) {
             when (group) {
                 is PartGroup.Content -> {
                     // 从当前 group 中提取 reasoning（保持顺序）
                     if (includeReasoning) {
-                        group.parts.filterIsInstance<UIMessagePart.Reasoning>().firstOrNull()?.let {
-                            reasoningPart = it
-                        }
+                        reasoningParts.addAll(group.parts.filterIsInstance<UIMessagePart.Reasoning>())
                     }
                     group.parts
                         .filter { it is UIMessagePart.Text || it is UIMessagePart.Image }
@@ -805,7 +795,7 @@ class ChatCompletionsAPI(
                     buildAssistantMessageJson(
                         contentParts = contentBuffer,
                         tools = group.tools,
-                        reasoningPart = reasoningPart,
+                        reasoningParts = reasoningParts,
                         name = message.name,
                         includeOpenRouterReasoningDetails = includeOpenRouterReasoningDetails,
                         forceReasoningContent = includeToolReasoning,
@@ -813,7 +803,7 @@ class ChatCompletionsAPI(
                         add(assistantMessage)
                     }
                     contentBuffer.clear()
-                    reasoningPart = null // 清空，下一个 group 可能有新的 reasoning
+                    reasoningParts.clear()
 
                     // 紧跟 tool 结果消息
                     group.tools.forEach { tool ->
@@ -829,11 +819,11 @@ class ChatCompletionsAPI(
         }
 
         // 输出剩余内容
-        if (contentBuffer.isNotEmpty() || reasoningPart != null) {
+        if (contentBuffer.isNotEmpty() || reasoningParts.isNotEmpty()) {
             buildAssistantMessageJson(
                 contentParts = contentBuffer,
                 tools = emptyList(),
-                reasoningPart = reasoningPart,
+                reasoningParts = reasoningParts,
                 name = message.name,
                 includeOpenRouterReasoningDetails = includeOpenRouterReasoningDetails,
             )?.let { assistantMessage ->
@@ -845,7 +835,7 @@ class ChatCompletionsAPI(
     private fun buildAssistantMessageJson(
         contentParts: List<UIMessagePart>,
         tools: List<UIMessagePart.Tool>,
-        reasoningPart: UIMessagePart.Reasoning?,
+        reasoningParts: List<UIMessagePart.Reasoning>,
         name: String?,
         includeOpenRouterReasoningDetails: Boolean,
         forceReasoningContent: Boolean = false,
@@ -858,11 +848,14 @@ class ChatCompletionsAPI(
             }
         }
         val reasoningDetails = if (includeOpenRouterReasoningDetails) {
-            reasoningPart?.metadataAs<OpenRouterReasoningMetadata>()?.reasoningDetails
+            // 解码器按 index 累积快照，拼接每段快照会重复回传先前的详情。
+            reasoningParts.asReversed().firstNotNullOfOrNull { part ->
+                part.metadataAs<OpenRouterReasoningMetadata>()?.reasoningDetails?.takeIf { it.isNotEmpty() }
+            }
         } else {
             null
         }
-        val hasReasoning = !reasoningPart?.reasoning.isNullOrBlank() || !reasoningDetails.isNullOrEmpty()
+        val hasReasoning = reasoningParts.any { it.reasoning.isNotBlank() } || !reasoningDetails.isNullOrEmpty()
         // 思考模式下工具调用链要靠 reasoning_content 续写，历史里缺失时补空串占位
         val needsReasoningContent = forceReasoningContent && tools.isNotEmpty()
         if (!hasUsableContent && !hasReasoning && tools.isEmpty() && !needsReasoningContent) {
@@ -878,7 +871,7 @@ class ChatCompletionsAPI(
             if (!reasoningDetails.isNullOrEmpty()) {
                 put("reasoning_details", reasoningDetails)
             } else if (hasReasoning || needsReasoningContent) {
-                put("reasoning_content", reasoningPart?.reasoning.orEmpty())
+                put("reasoning_content", reasoningParts.joinToString("") { it.reasoning })
             }
 
             // content
@@ -1113,57 +1106,6 @@ class ChatCompletionsAPI(
                 )
             ),
         )
-    }
-
-    /**
-     * 中转站兼容：修复 Gemini 经 OpenAI 兼容中转时 reasoning_content 吞掉正文的问题。
-     *
-     * 某些中转站（将 Gemini 映射为 OpenAI 协议）在启用 extended thinking 时会把实际回复
-     * 塞进 reasoning_content 字段，导致：
-     * - content 字段以 "Response:" 前缀开头且正文被截断
-     * - 或 content 为空，全部内容都在 reasoning 中
-     *
-     * 修复策略：
-     * 1. 剥离 content 开头的 "Response:" / "response:" 前缀
-     * 2. 当 content 极短而 reasoning 有实质内容时，将 reasoning 提升为正文
-     */
-    private fun fixProxyGeminiContent(message: UIMessage): UIMessage {
-        if (message.role != MessageRole.ASSISTANT) return message
-        val textParts = message.parts.filterIsInstance<UIMessagePart.Text>()
-        val reasoningParts = message.parts.filterIsInstance<UIMessagePart.Reasoning>()
-        if (textParts.isEmpty() || reasoningParts.isEmpty()) return message
-
-        val text = textParts.first().text
-        val reasoning = reasoningParts.joinToString("") { it.reasoning }
-        if (reasoning.isEmpty()) return message
-
-        // 剥离 "Response:" / "response" 前缀（后面须跟空白/冒号/结尾/中日韩字符，避免误伤英文词）
-        val prefix = RESPONSE_PREFIX_REGEX
-        val cleanedText = prefix.replace(text, "").trimStart()
-
-        // 仅当正文剥离前缀后为空（正文不存在）时才提升 reasoning 为正文；
-        // 不能用"reasoning 远长于正文"判断——正常模型长思考 + 短回答会被误伤
-        if (cleanedText.isEmpty()) {
-            val cleanedReasoning = prefix.replace(reasoning, "").trimStart()
-            // 保留其余 Text part（如 "Response:" 单独成 part 时第二部分是真正文，不能丢）
-            val otherTexts = message.parts.filterIsInstance<UIMessagePart.Text>().drop(1)
-            return message.copy(
-                parts = listOf(UIMessagePart.Text(
-                    (listOf(cleanedReasoning) + otherTexts.map { it.text })
-                        .joinToString("")
-                )) +
-                    message.parts.filter { it !is UIMessagePart.Text && it !is UIMessagePart.Reasoning }
-            )
-        }
-        // 仅需剥离前缀
-        if (cleanedText != text) {
-            return message.copy(
-                parts = message.parts.map { part ->
-                    if (part is UIMessagePart.Text && part.text == text) part.copy(text = cleanedText) else part
-                }
-            )
-        }
-        return message
     }
 
     private fun parseAnnotations(jsonArray: JsonArray): List<UIMessageAnnotation> {

@@ -134,9 +134,32 @@ class InteractionsApiTest {
         assertEquals("minimal", thinkingLevel("gemini-3-flash-preview", ReasoningLevel.OFF))
         assertEquals("low", thinkingLevel("gemini-2.5-flash", ReasoningLevel.OFF))
         assertEquals("high", thinkingLevel("gemini-2.5-pro", ReasoningLevel.XHIGH))
+        assertEquals("high", thinkingLevel("gemini-2.5-pro", ReasoningLevel.MAX))
+        assertEquals("xhigh", thinkingLevel("gemini-3-flash-preview", ReasoningLevel.XHIGH))
         // 酒馆模式强制关闭：档位是 AUTO 也必须显式下发关闭，省略参数会被服务端默认开启
         assertEquals("minimal", thinkingLevel("gemini-3-flash-preview", ReasoningLevel.AUTO, disableReasoning = true))
         assertEquals("low", thinkingLevel("gemini-2.5-flash", ReasoningLevel.AUTO, disableReasoning = true))
+    }
+
+    @Test
+    fun `off and forced disable suppress summaries in both request modes`() {
+        for (stream in listOf(false, true)) {
+            fun summaries(level: ReasoningLevel, disabled: Boolean = false) = api.buildRequestBody(
+                messages = listOf(UIMessage.user("hi")),
+                params = TextGenerationParams(
+                    model = Model(modelId = "gemini-3-flash-preview", abilities = listOf(ModelAbility.REASONING)),
+                    reasoningLevel = level,
+                    disableReasoning = disabled,
+                ),
+                stream = stream,
+            )["generation_config"]!!.jsonObject["thinking_summaries"]!!.jsonPrimitive.content
+
+            assertEquals("none", summaries(ReasoningLevel.OFF))
+            assertEquals("none", summaries(ReasoningLevel.AUTO, disabled = true))
+            assertEquals("none", summaries(ReasoningLevel.HIGH, disabled = true))
+            assertEquals("auto", summaries(ReasoningLevel.AUTO))
+            assertEquals("auto", summaries(ReasoningLevel.HIGH))
+        }
     }
 
     @Test
@@ -244,6 +267,71 @@ class InteractionsApiTest {
             "It is snowing.",
             input[6]["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content,
         )
+    }
+
+    @Test
+    fun `buildInput preserves non-first system messages as user_input`() {
+        val firstSys = UIMessage.system("Top system instruction")
+        val middleSys = UIMessage.system("Middle injected reminder")
+        val input = api.buildInput(
+            listOf(firstSys, UIMessage.user("hi"), middleSys, UIMessage.user("next")),
+            extractedSystemMessageId = firstSys.id,
+        ).map { it.jsonObject }
+
+        assertEquals(3, input.size)
+        assertEquals("user_input", input[1]["type"]!!.jsonPrimitive.content)
+        assertEquals(
+            "Middle injected reminder",
+            input[1]["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content,
+        )
+    }
+
+    @Test
+    fun `stream decoder synthesizes ToolCallStart when step_start is omitted`() {
+        val decoder = InteractionsStreamDecoder()
+        val payload = buildJsonObject {
+            put("index", 0)
+            put("delta", buildJsonObject {
+                put("type", "arguments_delta")
+                put("name", "lookup")
+                put("arguments", """{"q":"ok"}""")
+            })
+        }
+        val chunks = decoder.accept(me.rerere.ai.provider.stream.SseEvent(event = "step.delta", data = payload.toString())).chunks
+        assertTrue(chunks.any { it is StreamChunk.ToolCallStart && it.toolName == "lookup" })
+        assertTrue(chunks.any { it is StreamChunk.ToolCallDelta && it.inputDelta == """{"q":"ok"}""" })
+    }
+
+    @Test
+    fun `first arguments delta preserves call identity and signature without step start`() {
+        val (chunks, message) = decode(
+            """{"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","id":"call-1","name":"lookup","signature":"sig","arguments":"{"}}""",
+            """{"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments":"}"}}""",
+            """{"event_type":"step.stop","index":0}""",
+        )
+        val start = chunks.filterIsInstance<StreamChunk.ToolCallStart>().single()
+        assertEquals("call-1", start.id)
+        assertEquals("lookup", start.toolName)
+        assertEquals(interactionsSignatureMetadata("sig"), start.metadata)
+        val tool = message.parts.single() as UIMessagePart.Tool
+        assertEquals("call-1", tool.toolCallId)
+        assertEquals("{}", tool.input)
+        assertEquals("sig", tool.metadataAs<GoogleInteractionsMetadata>()?.signature)
+    }
+
+    @Test
+    fun `fallback call id is unique per stream and stable when interaction id arrives late`() {
+        fun callId(): String {
+            val (chunks, _) = decode(
+                """{"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","name":"lookup","arguments":"{}"}}""",
+                """{"event_type":"interaction.completed","interaction":{"id":"late"}}""",
+            )
+            val id = chunks.filterIsInstance<StreamChunk.ToolCallStart>().single().id
+            assertEquals(id, chunks.filterIsInstance<StreamChunk.ToolCallDelta>().single().id)
+            assertEquals(id, chunks.filterIsInstance<StreamChunk.ToolCallEnd>().single().id)
+            return id
+        }
+        assertTrue(callId() != callId())
     }
 
     @Test

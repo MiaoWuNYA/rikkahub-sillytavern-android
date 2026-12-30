@@ -1,5 +1,6 @@
 package me.rerere.ai.ui
 
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -62,6 +63,66 @@ class StreamChunkHandlerTest {
         assertEquals("search", tool.toolName)
         assertEquals("{\"q\":\"test\"}", tool.input)
         assertEquals(15, assistant.usage?.totalTokens)
+    }
+
+    @Test
+    fun `tool outputs and server tool events update only indexes opened this step`() {
+        val previous = UIMessagePart.Tool("id", "old", "{}", output = listOf(UIMessagePart.Text("old")))
+        val server = UIMessagePart.ServerTool("id", "old", status = ServerToolStatus.COMPLETED)
+        val base = UIMessage.assistant("").copy(parts = listOf(previous, server))
+        val handler = StreamChunkHandler(model)
+        val chunks = listOf(
+            StreamChunk.ToolCallDelta("id", inputDelta = "ignored"),
+            StreamChunk.ToolCallOutput("id", "ignored"),
+            StreamChunk.ToolCallStart("id", "new"),
+            StreamChunk.ServerToolStart("id", "new"),
+            StreamChunk.ToolCallDelta("id", inputDelta = "{}"),
+            StreamChunk.ToolCallEnd("id"),
+            StreamChunk.ToolCallOutput("id", "new"),
+            StreamChunk.ServerToolEnd("id", output = JsonPrimitive("new"), status = ServerToolStatus.COMPLETED),
+            StreamChunk.Finish("completed"),
+        )
+        val reply = chunks.fold(listOf(base)) { messages, chunk -> handler.handle(messages, chunk) }.single()
+        val current = previous.copy(toolName = "new", output = listOf(UIMessagePart.Text("new")))
+        val currentServer = server.copy(toolName = "new", output = JsonPrimitive("new"))
+        assertEquals(listOf(previous, server, current, currentServer), reply.parts)
+    }
+
+    @Test
+    fun `pause turn continuation completes only the open server tool across requests`() {
+        val previous = UIMessagePart.ServerTool("id", "old", status = ServerToolStatus.COMPLETED)
+        val open = UIMessagePart.ServerTool("id", "search", input = JsonPrimitive("q"), status = ServerToolStatus.IN_PROGRESS)
+        val base = UIMessage.assistant("").copy(parts = listOf(previous, open), finishReason = "pause_turn")
+        val output = JsonPrimitive("result")
+        val completed = open.copy(output = output, status = ServerToolStatus.COMPLETED)
+        val expected = listOf(previous, completed)
+
+        val handler = StreamChunkHandler(model)
+        val chunk = StreamChunk.ServerToolEnd("id", output = output, status = ServerToolStatus.COMPLETED)
+        val streamed = handler.handle(listOf(base), chunk)
+        assertEquals(expected, streamed.single().parts)
+        assertEquals("end_turn", handler.handle(streamed, StreamChunk.Finish("end_turn")).single().finishReason)
+
+        val incoming = UIMessage.assistant("").copy(parts = listOf(completed.copy(toolName = "", input = null)))
+        val result = TextGenerationResult("result", "model", incoming, finishReason = "end_turn")
+        val merged = listOf(base).handleTextGenerationResult(result).single()
+        assertEquals(expected, merged.parts)
+        assertEquals("end_turn", merged.finishReason)
+    }
+
+    @Test
+    fun `non streaming tool fragments merge only within the incoming result`() {
+        for (id in listOf("id", "")) {
+            val previous = UIMessagePart.Tool(id, "old", "{}", output = listOf(UIMessagePart.Text("old")))
+            val server = UIMessagePart.ServerTool(id, "old", status = ServerToolStatus.COMPLETED)
+            val base = UIMessage.assistant("").copy(parts = listOf(previous, server))
+            val current = UIMessagePart.Tool(id, "new", "{")
+            val currentServer = server.copy(toolName = "new", output = JsonPrimitive("new"))
+            val incoming = UIMessage.assistant("").copy(parts = listOf(current, currentServer, UIMessagePart.Tool("", "", "}")))
+            val result = TextGenerationResult("result", "model", incoming, finishReason = "requires_action")
+            val reply = listOf(base).handleTextGenerationResult(result).single()
+            assertEquals(listOf(previous, server, current.copy(input = "{}"), currentServer), reply.parts)
+        }
     }
 
     @Test

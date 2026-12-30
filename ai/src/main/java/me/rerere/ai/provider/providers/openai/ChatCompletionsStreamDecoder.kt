@@ -24,12 +24,14 @@ import me.rerere.ai.util.parseErrorDetail
 import me.rerere.common.http.jsonArrayOrNull
 import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.common.http.jsonPrimitiveOrNull
+import java.util.UUID
 import kotlin.time.Clock
 
 internal class ChatCompletionsStreamDecoder(
     private val enableProxyFix: Boolean = false,
+    toolNames: Set<String> = emptySet(),
 ) : StreamChunkDecoder {
-    private val streamState = ChatCompletionsStreamState(enableProxyFix)
+    private val streamState = ChatCompletionsStreamState(enableProxyFix, toolNames)
     private val toolIdsByIndex = mutableMapOf<Int, String>()
     private val reasoningDetailsByIndex = linkedMapOf<Int, JsonObject>()
     private var responseId: String? = null
@@ -59,9 +61,12 @@ internal class ChatCompletionsStreamDecoder(
                             val toolCall = element.jsonObjectOrNull ?: return@forEachIndexed
                             val index = toolCall["index"]?.jsonPrimitive?.intOrNull ?: fallbackIndex
                             val toolId = toolCall["id"]?.jsonPrimitive?.contentOrNull
+                                ?.takeIf { it.isNotBlank() }
                                 ?.also { toolIdsByIndex[index] = it }
                                 ?: toolIdsByIndex.getOrPut(index) {
-                                    "${responseId ?: "response"}:tool-$index"
+                                    // 多步生成共用一条助手消息，缺失响应 ID 时不能跨轮复用同一索引。
+                                    val prefix = responseId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+                                    "$prefix:tool-$index"
                                 }
                             val function = toolCall["function"]?.jsonObjectOrNull
                             addAll(streamState.append(
@@ -101,12 +106,12 @@ internal class ChatCompletionsStreamDecoder(
         return DecodeResult(chunks)
     }
 
-    override fun onClosed(): List<StreamChunk> = finish()
+    override fun onClosed(): List<StreamChunk> = finish(transportEof = true)
 
-    private fun finish(): List<StreamChunk> {
+    private fun finish(transportEof: Boolean = false): List<StreamChunk> {
         if (finished) return emptyList()
         finished = true
-        return streamState.finish(finishReason, responseId, responseModel)
+        return streamState.finish(finishReason, responseId, responseModel, transportEof)
     }
 
     private fun parseMessage(payload: JsonObject): UIMessage {
@@ -179,7 +184,7 @@ internal class ChatCompletionsStreamDecoder(
 
     private fun parseAnnotations(array: JsonArray): List<UIMessageAnnotation> = array.mapNotNull { element ->
         val annotation = element.jsonObjectOrNull ?: return@mapNotNull null
-        val type = annotation["type"]?.jsonPrimitive?.contentOrNull ?: error("type is null")
+        val type = annotation["type"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
         when (type) {
             "url_citation" -> UIMessageAnnotation.UrlCitation(
                 title = annotation["url_citation"]?.jsonObjectOrNull
@@ -187,7 +192,7 @@ internal class ChatCompletionsStreamDecoder(
                 url = annotation["url_citation"]?.jsonObjectOrNull
                     ?.get("url")?.jsonPrimitive?.contentOrNull ?: "",
             )
-            else -> error("unknown annotation type: $type")
+            else -> null
         }
     }
 
@@ -205,13 +210,15 @@ internal class ChatCompletionsStreamDecoder(
         )
     }
 
-    private class ChatCompletionsStreamState(private val enableProxyFix: Boolean = false) {
+    private class ChatCompletionsStreamState(
+        private val enableProxyFix: Boolean,
+        private val toolNames: Set<String>,
+    ) {
         private var sequence = 0
         private var textId: String? = null
         private var reasoningId: String? = null
         private var imageId: String? = null
-        private val openToolIds = linkedSetOf<String>()
-        private var lastToolId: String? = null
+        private val openToolNames = linkedMapOf<String, String>()
 
         // 中转站兼容：缓冲首段文本开头，凑满 "response" 长度或判定不匹配后再发出，
         // 使被拆分在多个 delta 中的前缀也能被完整剥离
@@ -262,13 +269,17 @@ internal class ChatCompletionsStreamDecoder(
                         addAll(closeText())
                         addAll(closeReasoning())
                         addAll(closeImage())
-                        val id = part.toolCallId.ifBlank { lastToolId ?: nextId(sourceId, "tool") }
-                        var nameDelta = part.toolName
-                        if (openToolIds.add(id)) {
-                            nameDelta = ""
+                        val id = part.toolCallId
+                        val previous = openToolNames[id]
+                        val nameDelta = if (previous == null) {
+                            openToolNames[id] = part.toolName
                             add(StreamChunk.ToolCallStart(id, part.toolName, part.metadata))
+                            ""
+                        } else {
+                            toolNameDelta(previous, part.toolName).also { delta ->
+                                if (delta.isNotEmpty()) openToolNames[id] = previous + delta
+                            }
                         }
-                        lastToolId = id
                         if (nameDelta.isNotEmpty() || part.input.isNotEmpty()) {
                             add(StreamChunk.ToolCallDelta(id, nameDelta, part.input, part.metadata))
                         }
@@ -289,13 +300,18 @@ internal class ChatCompletionsStreamDecoder(
             if (message.annotations.isNotEmpty()) add(StreamChunk.Annotations(message.annotations))
         }
 
-        fun finish(reason: String?, responseId: String?, model: String?): List<StreamChunk> = buildList {
+        fun finish(reason: String?, responseId: String?, model: String?, transportEof: Boolean = false): List<StreamChunk> = buildList {
             addAll(flushTextHoldback(responseId))
             addAll(closeText())
             addAll(closeReasoning())
             addAll(closeImage())
-            addAll(closeTools())
-            add(StreamChunk.Finish(reason, responseId, model))
+            val truncatedTool = transportEof && openToolNames.isNotEmpty() && reason.isNullOrBlank()
+            if (!truncatedTool) {
+                addAll(closeTools())
+            } else {
+                openToolNames.clear()
+            }
+            add(StreamChunk.Finish(if (truncatedTool) "incomplete:tool_stream_eof" else reason, responseId, model))
         }
 
         /** 流结束时缓冲仍未判定（总回复极短），冲刷剩余文本。 */
@@ -325,9 +341,17 @@ internal class ChatCompletionsStreamDecoder(
             imageId = null
             listOf(StreamChunk.ImageEnd(it))
         }.orEmpty()
-        private fun closeTools() = openToolIds.toList().map { StreamChunk.ToolCallEnd(it) }.also {
-            openToolIds.clear()
-            lastToolId = null
+        private fun toolNameDelta(previous: String, incoming: String): String {
+            // 部分中转会随参数重发完整名称。若正常拼接仍可能得到已声明的工具名，优先保留增量。
+            if (incoming.isEmpty() || previous.isEmpty()) return incoming
+            val joined = previous + incoming
+            if (incoming == previous && toolNames.none { it.startsWith(joined) }) return ""
+            if (!incoming.startsWith(previous) || toolNames.none { it.startsWith(incoming) }) return incoming
+            return if (toolNames.any { it.startsWith(joined) }) incoming else incoming.removePrefix(previous)
+        }
+
+        private fun closeTools() = openToolNames.keys.map { StreamChunk.ToolCallEnd(it) }.also {
+            openToolNames.clear()
         }
         private fun nextId(sourceId: String?, kind: String): String =
             "${sourceId?.takeIf(String::isNotBlank)?.let { "$it:" }.orEmpty()}$kind-${++sequence}"

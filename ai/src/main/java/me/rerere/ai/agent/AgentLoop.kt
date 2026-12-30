@@ -9,10 +9,13 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.sum
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.StreamChunkHandler
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.checkToolCompletion
+import me.rerere.ai.ui.effectiveFinishReason
 import me.rerere.ai.ui.finishReasoning
 import me.rerere.ai.util.json
 import kotlin.time.Clock
@@ -51,6 +54,7 @@ internal class AgentLoop(
         while (true) {
             val current = message
             if (current != null && current.getTools().any { !it.isExecuted }) {
+                current.checkToolCompletion()
                 val pending = requestApprovals(current)
                 if (pending.isNotEmpty()) return finish(AgentFinishReason.AwaitingApproval(pending))
                 executeTools()
@@ -105,7 +109,7 @@ internal class AgentLoop(
     ): UIMessage {
         // 多轮工具调用共用同一条助手消息，消息上已有的 usage 和耗时来自之前的步骤。
         // 本步从清空的统计开始（merge 只适合同一次请求内的快照），再与之前的步骤累加。
-        val stepStart = base.copy(usage = null, generationTimeMs = null)
+        val stepStart = base.copy(usage = null, generationTimeMs = null, finishReason = null)
         return try {
             withRetry(request.retry, onRetry = { events.emit(AgentEvent.Retrying(it)) }) {
                 // 每次重试都从本步开始时的消息重新合并，不会把重试的响应接在已经展示的半截回复后面；
@@ -113,11 +117,30 @@ internal class AgentLoop(
                 val handler = StreamChunkHandler(params.model)
                 var attempt = stepStart
                 var firstChunk: TimeMark? = null
+                val openTools = mutableSetOf<String>()
+                var hasToolCalls = false
                 request.provider.streamText(request.providerSetting, messages, params).collect { chunk ->
                     try {
+                        when (chunk) {
+                            is StreamChunk.ToolCallStart -> {
+                                hasToolCalls = true
+                                openTools.add(chunk.id)
+                            }
+                            is StreamChunk.ToolCallEnd -> openTools.remove(chunk.id)
+                            is StreamChunk.ToolCallOutput -> openTools.remove(chunk.id)
+                            else -> Unit
+                        }
                         val mark = firstChunk ?: TimeSource.Monotonic.markNow().also { firstChunk = it }
                         attempt = handler.handle(listOf(attempt), chunk).single()
-                        preview(attempt.withStepStats(base, mark.elapsedNow()), newPartsFrom = base.parts.size)
+                        // 预览可能被持久化并作为下一次运行的输入。整步确认前不发布可执行的调用。
+                        val safePreview = if (hasToolCalls) {
+                            attempt.copy(parts = attempt.parts.filterIndexed { index, part ->
+                                index < base.parts.size || part !is UIMessagePart.Tool || part.isExecuted
+                            })
+                        } else {
+                            attempt
+                        }
+                        preview(safePreview.withStepStats(base, mark.elapsedNow()), newPartsFrom = base.parts.size)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
@@ -125,6 +148,7 @@ internal class AgentLoop(
                         throw StreamChunkHandlingException(e)
                     }
                 }
+                attempt.checkToolCompletion(base.parts.size, openTools = openTools)
                 attempt.withStepStats(base, firstChunk?.elapsedNow() ?: Duration.ZERO)
             }
         } catch (e: StreamChunkHandlingException) {
@@ -148,37 +172,36 @@ internal class AgentLoop(
         // 一次请求只有一份 usage；没有返回时保持为空，累加时沿用之前步骤的统计
         val generated = base.copy(
             parts = base.parts + result.message.parts,
-            annotations = result.message.annotations.ifEmpty { base.annotations },
+            annotations = (base.annotations + result.message.annotations).distinct(),
             modelId = params.model.id,
             usage = result.usage,
+            finishReason = result.effectiveFinishReason,
         ).finishReasoning().withStepStats(base, requestTime)
+        generated.checkToolCompletion(base.parts.size)
         preview(generated, newPartsFrom = base.parts.size)
         return generated
     }
 
     // 按调用顺序逐个执行，每执行完一个就更新一次，中途取消时已经执行的结果不会丢
     private suspend fun executeTools() {
-        val tools = checkNotNull(message).getTools().filter { !it.isExecuted }
-        for (tool in tools) {
+        // 同一条助手消息的不同步骤可能复用协议 ID；执行期间只替换原位置，不增删 part。
+        for ((index, tool) in checkNotNull(message).parts.withIndex()) {
+            if (tool !is UIMessagePart.Tool || tool.isExecuted) continue
             // 只给真正运行的工具计时；开始时先写一次，界面才能在执行中实时显示耗时
             val runs = tool.approvalState == ToolApprovalState.Auto || tool.approvalState == ToolApprovalState.Approved
-            if (runs) updateTool(tool.toolCallId) { it.copy(startedAt = Clock.System.now(), finishedAt = null) }
+            if (runs) updateTool(index) { it.copy(startedAt = Clock.System.now(), finishedAt = null) }
             val output = execute(tool)
-            updateTool(tool.toolCallId) {
+            updateTool(index) {
                 it.copy(output = output, finishedAt = if (runs) Clock.System.now() else it.finishedAt)
             }
         }
     }
 
-    private suspend fun updateTool(toolCallId: String, transform: (UIMessagePart.Tool) -> UIMessagePart.Tool) {
+    private suspend fun updateTool(index: Int, transform: (UIMessagePart.Tool) -> UIMessagePart.Tool) {
         val current = checkNotNull(message)
-        update(
-            current.copy(
-                parts = current.parts.map { part ->
-                    if (part is UIMessagePart.Tool && part.toolCallId == toolCallId) transform(part) else part
-                }
-            )
-        )
+        val parts = current.parts.toMutableList()
+        parts[index] = transform(parts[index] as UIMessagePart.Tool)
+        update(current.copy(parts = parts))
     }
 
     private suspend fun execute(tool: UIMessagePart.Tool): List<UIMessagePart> =

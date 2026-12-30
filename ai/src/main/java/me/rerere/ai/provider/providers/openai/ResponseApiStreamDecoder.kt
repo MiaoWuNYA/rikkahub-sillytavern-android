@@ -1,5 +1,6 @@
 package me.rerere.ai.provider.providers.openai
 
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -35,7 +36,7 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
         return DecodeResult(chunks, completed)
     }
 
-    override fun onClosed(): List<StreamChunk> = state.finish()
+    override fun onClosed(): List<StreamChunk> = state.finish(transportEof = true)
 
     private fun parseEvent(payload: JsonObject): List<StreamChunk> {
         val chunkType = payload["type"]?.jsonPrimitive?.content ?: error("chunk type not found")
@@ -44,6 +45,7 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
         val contentIndex = payload["content_index"]?.jsonPrimitive?.intOrNull ?: 0
         val summaryIndex = payload["summary_index"]?.jsonPrimitive?.intOrNull ?: contentIndex
         val textId = itemId?.let { "$it:text:$contentIndex" }
+        fun refusalId() = state.refusalId(itemId, outputIndex, contentIndex)
         val summaryReasoningId = itemId?.let { "$it:reasoning:summary:$summaryIndex" }
         val contentReasoningId = itemId?.let { "$it:reasoning:content:$contentIndex" }
 
@@ -52,6 +54,11 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
                 textId ?: error("item_id not found"),
                 payload["delta"]?.jsonPrimitive?.contentOrNull ?: "",
             )
+            "response.refusal.delta" -> state.refusalDelta(
+                refusalId(),
+                payload["delta"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+            "response.refusal.done" -> state.endRefusal(refusalId(), payload.refusalText())
             "response.reasoning_summary_text.delta" -> state.reasoningDelta(
                 summaryReasoningId ?: error("item_id not found"),
                 payload["delta"]?.jsonPrimitive?.contentOrNull ?: "",
@@ -66,14 +73,21 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
             )
             "response.content_part.added" -> {
                 val part = payload["part"]?.jsonObject ?: return emptyList()
-                if (part["type"]?.jsonPrimitive?.contentOrNull == "output_text") {
-                    state.startText(textId ?: error("item_id not found"))
-                } else {
-                    emptyList()
+                when (part["type"]?.jsonPrimitive?.contentOrNull) {
+                    "output_text" -> state.startText(textId ?: error("item_id not found"))
+                    "refusal" -> state.startText(refusalId())
+                    else -> emptyList()
                 }
             }
-            "response.content_part.done", "response.output_text.done" ->
-                state.endText(textId ?: error("item_id not found"))
+            "response.content_part.done" -> {
+                val part = payload["part"]?.jsonObjectOrNull
+                if (part?.get("type")?.jsonPrimitive?.contentOrNull == "refusal") {
+                    state.endRefusal(refusalId(), part.refusalText())
+                } else {
+                    state.endText(textId ?: error("item_id not found"))
+                }
+            }
+            "response.output_text.done" -> state.endText(textId ?: error("item_id not found"))
             "response.reasoning_summary_part.added" -> state.startReasoning(
                 summaryReasoningId ?: error("item_id not found"),
                 state.reasoningMetadata[itemId],
@@ -116,6 +130,7 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
             "response.output_item.done" -> {
                 val item = payload["item"]?.jsonObject ?: error("chunk item not found")
                 val type = item["type"]?.jsonPrimitive?.content ?: error("chunk type not found")
+                if (type == "message") return messageRefusals(item, outputIndex ?: 0)
                 val id = item.itemIdOrCallId() ?: error("chunk id not found")
                 when (type) {
                     "reasoning" -> {
@@ -133,7 +148,21 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
                         }
                         addAll(state.endImage(id))
                     }
-                    "function_call" -> state.endTool(state.toolCallIdsByItemId.remove(id) ?: id)
+                    "function_call" -> {
+                        val toolCallId = state.toolCallIdsByItemId.remove(id)
+                            ?: item["call_id"]?.jsonPrimitive?.contentOrNull ?: id
+                        if (item["status"]?.jsonPrimitive?.contentOrNull == "incomplete") {
+                            state.incompleteToolIds += toolCallId
+                        }
+                        buildList {
+                            if (toolCallId in state.openToolIds && toolCallId !in state.toolIdsWithInput) {
+                                item["arguments"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)?.let { args ->
+                                    addAll(state.toolDelta(toolCallId, args))
+                                }
+                            }
+                            addAll(state.endTool(toolCallId))
+                        }
+                    }
                     "function_call_output" -> functionCallOutput(item)
                     else -> if (isOpenAIServerToolCall(type)) {
                         val tool = item.toOpenAIServerTool()
@@ -157,11 +186,11 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
             "response.function_call_arguments.done" -> {
                 val toolCallId = resolveToolCallId(payload, itemId, outputIndex)
                 buildList {
+                    // 空快照后仍可能由 output_item.done 给出完整参数，暂不关闭调用。
                     if (toolCallId !in state.toolIdsWithInput) {
-                        addAll(state.toolDelta(
-                            toolCallId,
-                            payload["arguments"]?.jsonPrimitive?.contentOrNull ?: "",
-                        ))
+                        val args = payload["arguments"]?.jsonPrimitive?.contentOrNull
+                        if (args.isNullOrBlank()) return@buildList
+                        addAll(state.toolDelta(toolCallId, args))
                     }
                     addAll(state.endTool(toolCallId))
                 }
@@ -193,12 +222,23 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
     // 部分兼容网关会在服务端执行函数工具并下发 function_call_output，需挂到对应工具上，避免客户端重复执行
     private fun functionCallOutput(item: JsonObject): List<StreamChunk> {
         val callId = item["call_id"]?.jsonPrimitive?.contentOrNull ?: return emptyList()
+        state.incompleteToolIds.remove(callId)
         return state.endTool(callId) + StreamChunk.ToolCallOutput(callId, item.functionCallOutputText())
     }
 
     // function_call 的 item.id 在规范中是可选的，只有 call_id 必填
     private fun JsonObject.itemIdOrCallId(): String? =
         this["id"]?.jsonPrimitive?.contentOrNull ?: this["call_id"]?.jsonPrimitive?.contentOrNull
+
+    private fun messageRefusals(item: JsonObject, outputIndex: Int): List<StreamChunk> = buildList {
+        val id = item.itemIdOrCallId()
+        (item["content"] as? JsonArray)?.forEachIndexed { index, element ->
+            val part = element as? JsonObject ?: return@forEachIndexed
+            if (part["type"]?.jsonPrimitive?.contentOrNull == "refusal") {
+                addAll(state.endRefusal(state.refusalId(id, outputIndex, index), part.refusalText()))
+            }
+        }
+    }
 
     private fun parseTerminalResponse(payload: JsonObject): List<StreamChunk> {
         val response = payload["response"]?.jsonObject
@@ -213,6 +253,12 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
         }
 
         return buildList {
+            (response?.get("output") as? JsonArray)?.forEachIndexed { index, element ->
+                val item = element as? JsonObject ?: return@forEachIndexed
+                if (item["type"]?.jsonPrimitive?.contentOrNull == "message") {
+                    addAll(messageRefusals(item, index))
+                }
+            }
             parseUsage(response?.get("usage") as? JsonObject)?.let { add(StreamChunk.Usage(it)) }
             addAll(state.finish(
                 finishReason = finishReason,
@@ -265,16 +311,19 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
         val toolCallIdsByItemId = mutableMapOf<String, String>()
         val toolCallIdsByOutputIndex = mutableMapOf<Int, String>()
         val toolIdsWithInput = mutableSetOf<String>()
+        val incompleteToolIds = mutableSetOf<String>()
         val reasoningMetadata = mutableMapOf<String, JsonObject>()
 
         // 文本 id（item:text:index）到当前 part id。xAI 在服务端工具前后都往同一个 message item 写正文，
         // 中间插进了其他 part 时要另起一段，part 才能按生成顺序排列
         private val openTexts = linkedMapOf<String, String>()
+        private val refusalItemIds = mutableMapOf<Int, String>()
+        private val refusalTexts = mutableMapOf<String, StringBuilder>()
         private val textSegmentCounts = mutableMapOf<String, Int>()
         private val interruptedTextIds = mutableSetOf<String>()
         private val openReasoningIds = linkedSetOf<String>()
         private val openImageIds = linkedSetOf<String>()
-        private val openToolIds = linkedSetOf<String>()
+        val openToolIds = linkedSetOf<String>()
         private val openServerToolIds = linkedSetOf<String>()
         private val knownServerToolIds = mutableSetOf<String>()
         var finished = false
@@ -297,6 +346,30 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
         fun endText(id: String): List<StreamChunk> {
             interruptedTextIds.remove(id)
             return listOfNotNull(openTexts.remove(id)?.let(StreamChunk::TextEnd))
+        }
+
+        // 兼容网关可能在增量或终态中省略消息 id，此时用对应的 output_index 关联两者。
+        fun refusalId(itemId: String?, outputIndex: Int?, contentIndex: Int): String {
+            val index = outputIndex ?: 0
+            val known = refusalItemIds[index]
+            val id = if (known == "output:$index") known else itemId ?: known ?: "output:$index"
+            refusalItemIds[index] = id
+            return "$id:text:$contentIndex"
+        }
+
+        fun refusalDelta(id: String, text: String): List<StreamChunk> {
+            if (text.isEmpty()) return emptyList()
+            refusalTexts.getOrPut(id) { StringBuilder() }.append(text)
+            return textDelta(id, text)
+        }
+
+        // refusal、content_part、output_item 和终态可能重复携带全文，只补发缺失的后缀。
+        fun endRefusal(id: String, snapshot: String?): List<StreamChunk> = buildList {
+            val sent = refusalTexts[id]
+            if (snapshot != null && (sent == null || snapshot.startsWith(sent))) {
+                addAll(refusalDelta(id, snapshot.drop(sent?.length ?: 0)))
+            }
+            addAll(endText(id))
         }
 
         // 正文之后追加了新的 part，正文再有内容就得写到新 part 里
@@ -343,7 +416,7 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
                 interruptTexts()
                 add(StreamChunk.ToolCallStart(id, name))
             }
-            if (initialInput.isNotEmpty()) addAll(toolDelta(id, initialInput))
+            if (initialInput.isNotBlank()) addAll(toolDelta(id, initialInput))
         }
         fun toolDelta(id: String, input: String): List<StreamChunk> = buildList {
             if (openToolIds.add(id)) {
@@ -351,7 +424,7 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
                 add(StreamChunk.ToolCallStart(id))
             }
             if (input.isNotEmpty()) {
-                toolIdsWithInput += id
+                if (input.isNotBlank()) toolIdsWithInput += id
                 add(StreamChunk.ToolCallDelta(id, inputDelta = input))
             }
         }
@@ -396,6 +469,7 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
             finishReason: String? = null,
             responseId: String? = null,
             model: String? = null,
+            transportEof: Boolean = false,
         ): List<StreamChunk> {
             if (finished) return emptyList()
             finished = true
@@ -406,9 +480,17 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
                 }
                 openReasoningIds.toList().forEach { addAll(endReasoning(it, null)) }
                 openImageIds.toList().forEach { addAll(endImage(it)) }
-                openToolIds.toList().forEach { addAll(endTool(it)) }
+                // onClosed 在 OkHttp 回调内，不能直接抛异常，否则 callbackFlow 可能一直等不到 close。
+                val interrupted = transportEof && openToolIds.isNotEmpty()
+                if (!interrupted) openToolIds.toList().forEach { addAll(endTool(it)) }
                 openServerToolIds.clear()
-                add(StreamChunk.Finish(finishReason, responseId, model))
+                val reason = when {
+                    finishReason?.substringBefore(':') == "incomplete" -> finishReason
+                    incompleteToolIds.isNotEmpty() -> "incomplete:function_call"
+                    interrupted -> "incomplete:tool_stream_eof"
+                    else -> finishReason
+                }
+                add(StreamChunk.Finish(reason, responseId, model))
             }
         }
     }

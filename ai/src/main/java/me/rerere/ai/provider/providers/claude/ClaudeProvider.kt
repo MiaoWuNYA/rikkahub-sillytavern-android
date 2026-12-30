@@ -69,6 +69,7 @@ import me.rerere.ai.util.logRequestBody
 import me.rerere.ai.util.logResponseContent
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.mergeCustomHeaders
+import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.parseErrorDetail
 import me.rerere.ai.util.stringSafe
 import me.rerere.common.http.await
@@ -87,6 +88,15 @@ private const val TAG = "ClaudeProvider"
 private const val ANTHROPIC_VERSION = "2023-06-01"
 private const val CLAUDE_PAUSE_TURN = "pause_turn"
 private const val MAX_PAUSE_TURN_CONTINUATIONS = 5
+
+internal fun claudeStreamFailure(cause: Throwable?, status: Int?, body: String?): Throwable {
+    if (cause != null) return cause
+    val detail = body?.takeIf { it.isNotBlank() }?.let {
+        runCatching { Json.parseToJsonElement(it).parseErrorDetail().message }.getOrNull()
+    }
+    val message = status?.let { "HTTP $it" } ?: "Claude stream failed"
+    return HttpException(if (detail.isNullOrBlank()) message else "$message: $detail")
+}
 
 internal suspend fun generateClaudeWithPauseTurn(
     messages: List<UIMessage>,
@@ -393,24 +403,9 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                var exception = t
-
-                t?.printStackTrace()
                 Log.e(TAG, "onFailure: ${t?.javaClass?.name} ${t?.message} / $response")
-
-                val bodyRaw = response?.body?.stringSafe()
-                try {
-                    if (!bodyRaw.isNullOrBlank()) {
-                        val bodyElement = Json.parseToJsonElement(bodyRaw)
-                        logResponseContent(TAG) { "Error response: $bodyElement" }
-                        exception = bodyElement.parseErrorDetail()
-                    }
-                } catch (e: Throwable) {
-                    Log.w(TAG, "onFailure: failed to parse from $bodyRaw")
-                    e.printStackTrace()
-                } finally {
-                    close(exception)
-                }
+                val body = if (t == null) runCatching { response?.body?.stringSafe() }.getOrNull() else null
+                close(claudeStreamFailure(t, response?.code, body))
             }
 
             override fun onClosed(eventSource: EventSource) {

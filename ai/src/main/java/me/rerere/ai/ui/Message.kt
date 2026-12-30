@@ -49,6 +49,10 @@ data class UIMessage(
     // 请求期间生成的内部消息；该标记仅在内存中使用
     @Transient
     val isSynthetic: Boolean = false,
+    // 工具轮次尚未收到最终答复。仅在没有活动生成任务时显示恢复入口。
+    val generationInterrupted: Boolean = false,
+    // 最后一次模型请求的结束原因，独立于工具检查点的恢复状态。
+    val finishReason: String? = null,
 ) {
     fun summaryAsText(maxLength: Int = Int.MAX_VALUE): String {
         val text = "[${role.name}]: " + parts.joinToString(separator = "\n") { part ->

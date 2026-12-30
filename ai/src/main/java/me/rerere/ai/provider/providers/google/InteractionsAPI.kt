@@ -154,19 +154,21 @@ internal class InteractionsAPI(
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                var exception = t
-
-                val bodyRaw = response?.body?.stringSafe()
+                if (t != null || response == null) {
+                    close(t ?: Exception("Stream failed"))
+                    return
+                }
+                val status = "HTTP ${response.code} ${response.message}".trim()
+                var exception: Throwable = Exception(status)
                 try {
+                    val bodyRaw = response.body.stringSafe()
                     if (!bodyRaw.isNullOrBlank()) {
                         exception = json.parseToJsonElement(bodyRaw).parseErrorDetail()
-                    } else if (t == null && response != null) {
-                        exception = Exception("Unknown error: ${response.code}")
                     }
                 } catch (e: Throwable) {
-                    Log.w(TAG, "onFailure: failed to parse from $bodyRaw")
+                    exception = Exception(status, e)
                 } finally {
-                    close(exception ?: Exception("Stream failed"))
+                    close(exception)
                 }
             }
 
@@ -212,14 +214,17 @@ internal class InteractionsAPI(
         val outputsImage = params.model.outputModalities.contains(Modality.IMAGE)
 
         val systemMessage = messages.firstOrNull { it.role == MessageRole.SYSTEM }
-        if (systemMessage != null && !outputsImage) {
+        val extractedSystemId = if (systemMessage != null && !outputsImage) {
             put(
                 "system_instruction",
                 systemMessage.parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
             )
+            systemMessage.id
+        } else {
+            null
         }
 
-        put("input", buildInput(messages))
+        put("input", buildInput(messages, extractedSystemId))
 
         val generationConfig = buildJsonObject {
             if (params.temperature != null) put("temperature", params.temperature)
@@ -227,8 +232,9 @@ internal class InteractionsAPI(
             if (params.topK != null) put("top_k", params.topK)
             if (params.maxTokens != null) put("max_output_tokens", params.maxTokens)
             if (params.model.abilities.contains(ModelAbility.REASONING)) {
-                put("thinking_summaries", "auto")
-                thinkingLevel(params)?.let { put("thinking_level", it) }
+                val level = if (params.disableReasoning) ReasoningLevel.OFF else params.reasoningLevel
+                put("thinking_summaries", if (level == ReasoningLevel.OFF) "none" else "auto")
+                thinkingLevel(params.model.modelId, level)?.let { put("thinking_level", it) }
             }
         }
         if (generationConfig.isNotEmpty()) put("generation_config", generationConfig)
@@ -273,25 +279,27 @@ internal class InteractionsAPI(
 
     // Interactions API 只接受 thinking_level，没有 thinkingBudget。
     // 酒馆模式强制关闭与档位 OFF 等效：省略 thinking_level 时 Gemini 会沿用默认（思考照开）
-    private fun thinkingLevel(params: TextGenerationParams): String? {
-        val level = if (params.disableReasoning) ReasoningLevel.OFF else params.reasoningLevel
+    private fun thinkingLevel(modelId: String, level: ReasoningLevel): String? {
+        val extendedLevels = ModelRegistry.GEMINI_3_SERIES.match(modelId = modelId) ||
+            ModelRegistry.GEMINI_4.match(modelId = modelId)
         return when (level) {
             ReasoningLevel.AUTO -> null
-            ReasoningLevel.OFF -> {
-                val supportsMinimal = ModelRegistry.GEMINI_3_SERIES.match(modelId = params.model.modelId) ||
-                    ModelRegistry.GEMINI_4.match(modelId = params.model.modelId)
-                if (supportsMinimal) "minimal" else "low"
-            }
+            ReasoningLevel.OFF -> if (extendedLevels) "minimal" else "low"
             ReasoningLevel.LOW -> "low"
             ReasoningLevel.MEDIUM -> "medium"
             ReasoningLevel.HIGH -> "high"
-            ReasoningLevel.XHIGH, ReasoningLevel.MAX -> "xhigh"
+            ReasoningLevel.XHIGH, ReasoningLevel.MAX -> if (extendedLevels) "xhigh" else "high"
         }
     }
 
-    internal fun buildInput(messages: List<UIMessage>): JsonArray = buildJsonArray {
+    internal fun buildInput(
+        messages: List<UIMessage>,
+        extractedSystemMessageId: kotlin.uuid.Uuid? = messages.firstOrNull { it.role == MessageRole.SYSTEM }?.id,
+    ): JsonArray = buildJsonArray {
         messages
-            .filter { it.role != MessageRole.SYSTEM && it.isValidToUpload() }
+            .filter {
+                it.isValidToUpload() && !(it.role == MessageRole.SYSTEM && it.id == extractedSystemMessageId)
+            }
             .forEach { message ->
                 if (message.role == MessageRole.ASSISTANT) {
                     addModelSteps(message)

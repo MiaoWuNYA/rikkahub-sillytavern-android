@@ -77,6 +77,58 @@ class ChatCompletionsRequestMessageTest {
     }
 
     @Test
+    fun `reasoning fragments stay in order on each side of executed tools`() {
+        val messages = listOf(UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(
+                UIMessagePart.Reasoning(reasoning = "before"),
+                UIMessagePart.Text("checking"),
+                UIMessagePart.Reasoning(reasoning = " tools"),
+                createExecutedTool("a", "search", "{}", "one"),
+                createExecutedTool("b", "lookup", "{}", "two"),
+                UIMessagePart.Reasoning(reasoning = "after"),
+                UIMessagePart.Text("done"),
+                UIMessagePart.Reasoning(reasoning = " tools"),
+            ),
+        ))
+        val result = invokeBuildMessages(messages).map { it.jsonObject }
+        assertEquals(listOf("assistant", "tool", "tool", "assistant"), result.map { it["role"]?.jsonPrimitive?.content })
+        assertEquals("before tools", result.first()["reasoning_content"]?.jsonPrimitive?.content)
+        assertEquals(2, result.first()["tool_calls"]?.jsonArray?.size)
+        assertEquals("a", result[1]["tool_call_id"]?.jsonPrimitive?.content)
+        assertEquals("b", result[2]["tool_call_id"]?.jsonPrimitive?.content)
+        assertEquals("after tools", result.last()["reasoning_content"]?.jsonPrimitive?.content)
+
+        val disabled = invokeBuildMessages(messages, includeHistoryReasoning = false, includeToolReasoning = true)
+        assertEquals("", disabled.first().jsonObject["reasoning_content"]?.jsonPrimitive?.content)
+        assertFalse(disabled.last().jsonObject.containsKey("reasoning_content"))
+    }
+
+    @Test
+    fun `OpenRouter uses latest cumulative reasoning snapshot without duplicating earlier entries`() {
+        val first = buildJsonObject { put("index", 0); put("text", "first") }
+        val second = buildJsonObject { put("index", 1); put("text", "second") }
+        val complete = JsonArray(listOf(first, second))
+        val message = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(
+                UIMessagePart.Reasoning(
+                    reasoning = "first",
+                    metadata = OpenRouterReasoningMetadata(JsonArray(listOf(first))).toMetadata(),
+                ),
+                UIMessagePart.Text("checking"),
+                UIMessagePart.Reasoning(
+                    reasoning = "second",
+                    metadata = OpenRouterReasoningMetadata(complete).toMetadata(),
+                ),
+            ),
+        )
+        val assistant = invokeBuildMessages(listOf(message), includeOpenRouterReasoningDetails = true).single().jsonObject
+        assertEquals(complete, assistant["reasoning_details"])
+        assertFalse(assistant.containsKey("reasoning_content"))
+    }
+
+    @Test
     fun `multi-round reasoning and tool calls should be correctly ordered`() {
         // Scenario: Assistant message with multiple rounds of reasoning and tool calls
         // [Reasoning1, Text1, Tool1(executed), Reasoning2, Text2, Tool2(executed), Text3]
