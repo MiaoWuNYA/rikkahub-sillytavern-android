@@ -3188,8 +3188,24 @@ class ChatService(
     suspend fun selectMessageNode(
         conversationId: Uuid,
         nodeId: Uuid,
-        selectIndex: Int
+        selectIndex: Int,
+        expectedMessageId: Uuid? = null,
     ) {
+        if (expectedMessageId != null) {
+            val session = sessionManager.getOrCreate(conversationId)
+            session.acquire()
+            try {
+                session.selectExpectedBranch(nodeId, selectIndex, expectedMessageId) {
+                    conversationRepo.updateSelectedBranch(conversationId, nodeId, selectIndex) { messages ->
+                        requireExpectedBranch(messages, selectIndex, expectedMessageId)
+                    }
+                }
+                dispatchNextQueuedMessage(conversationId)
+            } finally {
+                session.release()
+            }
+            return
+        }
         val currentConversation = getConversationFlow(conversationId).value
         val targetNode = currentConversation.messageNodes.firstOrNull { it.id == nodeId }
             ?: throw NotFoundException("Message node not found")

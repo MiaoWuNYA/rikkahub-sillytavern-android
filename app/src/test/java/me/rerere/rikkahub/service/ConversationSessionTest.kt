@@ -11,8 +11,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.MessageNode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -22,6 +24,43 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class ConversationSessionTest {
+    @Test
+    fun `branch selection preserves messages appended while persistence is suspended`() = runBlocking {
+        val current = Conversation.ofId(Uuid.random())
+        val selected = UIMessage.assistant("target")
+        val node = MessageNode(messages = listOf(UIMessage.assistant("first"), selected))
+        val session = ConversationSession(current.id, current.copy(messageNodes = listOf(node)), this, {})
+        val resumeWrite = CompletableDeferred<Unit>()
+        val request = launch(start = CoroutineStart.UNDISPATCHED) {
+            session.selectExpectedBranch(node.id, 1, selected.id) { resumeWrite.await() }
+        }
+        val appended = MessageNode.of(UIMessage.user("later message"))
+        session.updateConversation(session.state.value.copy(messageNodes = listOf(node, appended)))
+        resumeWrite.complete(Unit)
+        request.join()
+        assertEquals(listOf(node.copy(selectIndex = 1), appended), session.state.value.messageNodes)
+    }
+
+    @Test
+    fun `branch selection never applies a stale index to a concurrently changed node`() = runBlocking {
+        val current = Conversation.ofId(Uuid.random())
+        val selected = UIMessage.assistant("target")
+        val node = MessageNode(messages = listOf(UIMessage.assistant("first"), selected, UIMessage.assistant("other")))
+        val session = ConversationSession(current.id, current.copy(messageNodes = listOf(node)), this, {})
+        val resumeWrite = CompletableDeferred<Unit>()
+        var error: Throwable? = null
+        val request = launch(start = CoroutineStart.UNDISPATCHED) {
+            error = runCatching {
+                session.selectExpectedBranch(node.id, 1, selected.id) { resumeWrite.await() }
+            }.exceptionOrNull()
+        }
+        val edited = node.copy(messages = node.messages.drop(1))
+        session.updateConversation(session.state.value.copy(messageNodes = listOf(edited)))
+        resumeWrite.complete(Unit)
+        request.join()
+        assertTrue(error is me.rerere.rikkahub.web.ConflictException)
+        assertEquals(edited, session.state.value.messageNodes.single())
+    }
     @Test
     fun `stop does not resume queued approval when predecessor cancels immediately`() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)

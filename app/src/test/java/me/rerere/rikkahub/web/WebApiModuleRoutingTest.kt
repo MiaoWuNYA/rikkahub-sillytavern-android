@@ -16,7 +16,15 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.service.ConversationSession
 import me.rerere.rikkahub.web.dto.ErrorResponse
+import me.rerere.rikkahub.web.routes.selectMessageBranchRoute
+import kotlin.uuid.Uuid
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -68,7 +76,7 @@ class WebApiModuleRoutingTest {
 
     @Test
     fun jwtProtectsApiButStaticPageLoadsAnonymously() {
-        val password = "secret-password"
+        val password = java.util.UUID.randomUUID().toString()
         val baseUrl = startServer(
             jwtEnabled = true,
             accessPassword = { password }
@@ -92,9 +100,53 @@ class WebApiModuleRoutingTest {
         assertEquals("secret", authorized.body)
     }
 
+    @Test
+    fun branchSelectionRejectsStaleIdsAndSupportsIndexOnlyClients() {
+        val conversation = Conversation.ofId(id = Uuid.random(), assistantId = Uuid.random())
+        val first = UIMessage.assistant("first")
+        val target = UIMessage.assistant("target")
+        val other = UIMessage.assistant("other")
+        val node = MessageNode(messages = listOf(first, target, other))
+        // The first reply was removed after the client rendered its index list.
+        val latest = node.copy(messages = listOf(target, other))
+        val session = ConversationSession(
+            conversation.id, conversation.copy(messageNodes = listOf(latest)),
+            CoroutineScope(Dispatchers.Unconfined), onIdle = {},
+        )
+        var writes = 0
+        val base = startServer(jwtEnabled = false, selectBranch = { id, nodeId, index, expected ->
+            assertEquals(conversation.id, id)
+            assertEquals(node.id, nodeId)
+            if (expected == null) {
+                val state = session.state.value
+                session.updateConversation(state.copy(messageNodes = listOf(state.messageNodes.single().copy(selectIndex = index))))
+            } else {
+                session.selectExpectedBranch(nodeId, index, expected) { writes++ }
+            }
+        })
+        val url = "$base/api/conversations/${conversation.id}/nodes/${node.id}/select"
+
+        val moved = request(url, body = """{"selectIndex":1,"expectedMessageId":"${target.id}"}""")
+        assertEquals(409, moved.status)
+        assertTrue(moved.contentType.contains("application/json"))
+        assertTrue(moved.body.contains("Message branch changed"))
+        // Validate the ID even when the supplied index is already selected.
+        assertEquals(409, request(url, body = """{"selectIndex":0,"expectedMessageId":"${other.id}"}""").status)
+        assertEquals(409, request(url, body = """{"selectIndex":2,"expectedMessageId":"${other.id}"}""").status)
+        assertEquals(400, request(url, body = """{"selectIndex":1,"expectedMessageId":"invalid"}""").status)
+        assertEquals(0, writes)
+        assertEquals(latest, session.state.value.messageNodes.single())
+        assertEquals(202, request(url, body = """{"selectIndex":1,"expectedMessageId":"${other.id}"}""").status)
+        assertEquals(1, writes)
+        assertEquals(other.id, session.state.value.messageNodes.single().currentMessage.id)
+        assertEquals(202, request(url, body = """{"selectIndex":0}""").status)
+        assertEquals(target.id, session.state.value.messageNodes.single().currentMessage.id)
+    }
+
     private fun startServer(
         jwtEnabled: Boolean,
-        accessPassword: () -> String = { "" }
+        accessPassword: () -> String = { "" },
+        selectBranch: (suspend (Uuid, Uuid, Int, Uuid?) -> Unit)? = null,
     ): String {
         val port = ServerSocket(0).use { it.localPort }
         server = embeddedServer(CIO, port = port, host = "127.0.0.1") {
@@ -102,6 +154,9 @@ class WebApiModuleRoutingTest {
                 json()
             }
             install(StatusPages) {
+                exception<ApiException> { call, cause ->
+                    call.respond(cause.status, ErrorResponse(cause.message, cause.status.value))
+                }
                 status(HttpStatusCode.NotFound) { call, status ->
                     call.respond(status, ErrorResponse("Not Found", status.value))
                 }
@@ -119,6 +174,9 @@ class WebApiModuleRoutingTest {
                         }
                     } else {
                         get("/protected") { call.respondText("secret") }
+                    }
+                    if (selectBranch != null) {
+                        route("/conversations") { selectMessageBranchRoute(selectBranch) }
                     }
                     webApiNotFoundFallback()
                 }
@@ -147,14 +205,21 @@ class WebApiModuleRoutingTest {
         val body: String
     )
 
-    private fun get(url: String, headers: Map<String, String> = emptyMap()): HttpResult {
+    private fun get(url: String, headers: Map<String, String> = emptyMap()): HttpResult = request(url, headers)
+
+    private fun request(url: String, headers: Map<String, String> = emptyMap(), body: String? = null): HttpResult {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
+            requestMethod = if (body == null) "GET" else "POST"
             connectTimeout = 5_000
             readTimeout = 5_000
             headers.forEach { (name, value) -> setRequestProperty(name, value) }
+            if (body != null) {
+                doOutput = true
+                setRequestProperty(HttpHeaders.ContentType, "application/json")
+            }
         }
         return try {
+            if (body != null) connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val status = connection.responseCode
             val stream = if (status >= 400) connection.errorStream else connection.inputStream
             HttpResult(

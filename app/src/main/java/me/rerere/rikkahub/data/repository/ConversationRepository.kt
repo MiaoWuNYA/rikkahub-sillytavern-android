@@ -335,6 +335,22 @@ class ConversationRepository(
         messageFtsManager.indexConversation(conversation)
     }
 
+    /** Validate and update only the selected index in the same database transaction. */
+    internal suspend fun updateSelectedBranch(
+        conversationId: Uuid,
+        nodeId: Uuid,
+        index: Int,
+        validate: (List<UIMessage>?) -> Unit,
+    ) = database.withTransaction {
+        val conversationKey = conversationId.toString()
+        val nodeKey = nodeId.toString()
+        val node = messageNodeDAO.findNode(conversationKey, nodeKey)
+        validate(node?.let(::decodeNodeMessages))
+        if (node != null && node.selectIndex != index) {
+            messageNodeDAO.updateSelectedIndex(conversationKey, nodeKey, index)
+        }
+    }
+
     suspend fun deleteConversation(conversation: Conversation) {
         // 获取完整的 Conversation（包含 messageNodes）以正确清理文件
         val fullConversation = if (conversation.messageNodes.isEmpty()) {

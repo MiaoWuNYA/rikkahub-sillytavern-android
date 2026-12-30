@@ -49,6 +49,17 @@ import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
 
+internal fun Route.selectMessageBranchRoute(select: suspend (Uuid, Uuid, Int, Uuid?) -> Unit) {
+    post("/{id}/nodes/{nodeId}/select") {
+        val conversationId = call.parameters["id"].toUuid("conversation id")
+        val nodeId = call.parameters["nodeId"].toUuid("node id")
+        val request = call.receive<SelectMessageNodeRequest>()
+        val expectedMessageId = request.expectedMessageId?.toUuid("expectedMessageId")
+        select(conversationId, nodeId, request.selectIndex, expectedMessageId)
+        call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
+    }
+}
+
 fun Route.conversationRoutes(
     chatService: ChatService,
     conversationRepo: ConversationRepository,
@@ -388,15 +399,9 @@ fun Route.conversationRoutes(
         }
 
         // POST /api/conversations/{id}/nodes/{nodeId}/select - Switch branch selection for a message node
-        post("/{id}/nodes/{nodeId}/select") {
-            val uuid = call.parameters["id"].toUuid("conversation id")
-            val nodeId = call.parameters["nodeId"].toUuid("node id")
-            val request = call.receive<SelectMessageNodeRequest>()
-
-            chatService.initializeConversation(uuid)
-            chatService.selectMessageNode(uuid, nodeId, request.selectIndex)
-
-            call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
+        selectMessageBranchRoute { conversationId, nodeId, index, expectedMessageId ->
+            chatService.initializeConversation(conversationId)
+            chatService.selectMessageNode(conversationId, nodeId, index, expectedMessageId)
         }
 
         // POST /api/conversations/{id}/regenerate - Regenerate message

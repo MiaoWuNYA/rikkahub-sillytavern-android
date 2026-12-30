@@ -35,6 +35,12 @@ interface MessageNodeDAO {
     @Update
     suspend fun update(node: MessageNodeEntity)
 
+    @Query("SELECT * FROM message_node WHERE conversation_id = :conversationId AND id = :nodeId")
+    suspend fun findNode(conversationId: String, nodeId: String): MessageNodeEntity?
+
+    @Query("UPDATE message_node SET select_index = :index WHERE conversation_id = :conversationId AND id = :nodeId")
+    suspend fun updateSelectedIndex(conversationId: String, nodeId: String, index: Int)
+
     @Query("DELETE FROM message_node WHERE conversation_id = :conversationId")
     suspend fun deleteByConversation(conversationId: String)
 

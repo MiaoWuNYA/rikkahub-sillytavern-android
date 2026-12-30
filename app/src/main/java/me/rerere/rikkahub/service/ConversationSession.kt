@@ -80,6 +80,31 @@ class ConversationSession(
         }
     }
 
+    /** Web selections use a checked, single-column database write; never save a full snapshot. */
+    internal suspend fun selectExpectedBranch(
+        nodeId: Uuid,
+        index: Int,
+        expectedMessageId: Uuid,
+        persist: suspend () -> Unit,
+    ) = saveMutex.withLock {
+        synchronized(this) {
+            requireExpectedBranch(state.value.messageNodes.firstOrNull { it.id == nodeId }?.messages, index, expectedMessageId)
+        }
+        persist()
+        synchronized(this) {
+            val current = state.value
+            val node = current.messageNodes.firstOrNull { it.id == nodeId }
+            // A concurrent edit may have replaced the node while persistence was suspended.
+            // Tell the caller to refresh rather than applying the index to a different reply.
+            requireExpectedBranch(node?.messages, index, expectedMessageId)
+            if (node?.selectIndex != index) {
+                updateConversation(current.copy(messageNodes = current.messageNodes.map {
+                    if (it.id == nodeId) it.copy(selectIndex = index) else it
+                }))
+            }
+        }
+    }
+
     // 元数据先应用到最新内存状态；落库只更新对应列，不能用旧消息快照覆盖流式输出。
     internal suspend fun updateMetadata(
         update: (Conversation) -> Conversation,
