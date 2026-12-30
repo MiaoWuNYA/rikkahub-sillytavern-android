@@ -35,8 +35,6 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
-import java.util.Collections
-import java.util.concurrent.ConcurrentHashMap
 
 private const val TAG = "OpenAIRealtimeASR"
 private const val MAX_WEBSOCKET_QUEUE_BYTES = 100_000L
@@ -77,7 +75,12 @@ class OpenAIRealtimeASRController(
     private val httpClient: OkHttpClient,
     private val provider: ASRProviderSetting.OpenAIRealtime
 ) : ASRController {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate + kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
+            Log.e(TAG, "OpenAI Realtime ASR coroutine error", e)
+            setError(e.message ?: "Microphone initialization failed")
+        }
+    )
 
     private val _state = MutableStateFlow(ASRState(isAvailable = true))
     override val state: StateFlow<ASRState> = _state.asStateFlow()
@@ -85,9 +88,6 @@ class OpenAIRealtimeASRController(
     private var webSocket: WebSocket? = null
     private var recorderJob: Job? = null
     private var audioRecord: AudioRecord? = null
-    private var onTranscriptChange: ((String) -> Unit)? = null
-    private val completedTranscripts = Collections.synchronizedList(mutableListOf<String>())
-    private val partialTranscripts = ConcurrentHashMap<String, String>()
     private val pending = MutableStateFlow(PendingTranscription())
 
     override fun start(onTranscriptChange: (String) -> Unit) {
@@ -101,9 +101,7 @@ class OpenAIRealtimeASRController(
             return
         }
 
-        this.onTranscriptChange = onTranscriptChange
-        completedTranscripts.clear()
-        partialTranscripts.clear()
+        val transcript = RealtimeTranscript(_state) { text -> scope.launch { onTranscriptChange(text) } }
         pending.value = PendingTranscription()
         _state.update {
             ASRState(
@@ -131,7 +129,7 @@ class OpenAIRealtimeASRController(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (this@OpenAIRealtimeASRController.webSocket === webSocket) handleServerEvent(text)
+                if (this@OpenAIRealtimeASRController.webSocket === webSocket) handleServerEvent(text, transcript)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -206,25 +204,29 @@ class OpenAIRealtimeASRController(
     ) {
         recorderJob?.cancel()
         recorderJob = scope.launch(Dispatchers.IO) {
-            val minBufferSize = AudioRecord.getMinBufferSize(
-                provider.sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            val bufferSize = minBufferSize
-                .coerceAtLeast(provider.sampleRate / 10 * 2)
-                .coerceAtLeast(4096)
-
-            val recorder = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                provider.sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                bufferSize * 2
-            )
-            audioRecord = recorder
-
             try {
+                val minBufferSize = AudioRecord.getMinBufferSize(
+                    provider.sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                check(minBufferSize > 0) { "Invalid AudioRecord minBufferSize: $minBufferSize" }
+                val bufferSize = minBufferSize
+                    .coerceAtLeast(provider.sampleRate / 10 * 2)
+                    .coerceAtLeast(4096)
+
+                val recorder = AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    provider.sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize * 2
+                )
+                check(recorder.state == AudioRecord.STATE_INITIALIZED) {
+                    recorder.release()
+                    "AudioRecord failed to initialize"
+                }
+                audioRecord = recorder
                 recorder.startRecording()
                 val buffer = ByteArray(bufferSize)
                 while (isActive) {
@@ -256,7 +258,7 @@ class OpenAIRealtimeASRController(
         }
     }
 
-    private fun handleServerEvent(text: String) {
+    private fun handleServerEvent(text: String, transcript: RealtimeTranscript) {
         val event = runCatching { JSONObject(text) }.getOrElse {
             Log.w(TAG, "Invalid realtime event: $text", it)
             return
@@ -266,17 +268,18 @@ class OpenAIRealtimeASRController(
             "input_audio_buffer.speech_started" -> {
                 val id = event.optString("item_id")
                 pending.update { it.copy(serverVad = true) }
-                _state.update { it.copy(voiceTurn = it.voiceTurn.started(id)) }
+                transcript.started(id)
             }
 
             "input_audio_buffer.speech_stopped" -> {
                 val id = event.optString("item_id")
                 pending.update { it.copy(serverVad = true, vadStoppedItems = it.vadStoppedItems + id) }
-                _state.update { it.copy(voiceTurn = it.voiceTurn.stopped(id)) }
+                transcript.stopped(id)
             }
 
             "input_audio_buffer.committed" -> {
                 val itemId = event.optString("item_id", "default")
+                transcript.committed(itemId)
                 pending.update { it.committed(itemId) }
             }
 
@@ -285,21 +288,14 @@ class OpenAIRealtimeASRController(
                 val delta = event.optString("delta")
                 if (delta.isNotEmpty()) {
                     pending.update { it.copy(items = it.items + itemId) }
-                    partialTranscripts[itemId] = (partialTranscripts[itemId] ?: "") + delta
-                    publishTranscript()
+                    transcript.preview(itemId, delta, append = true)
                 }
             }
 
             "conversation.item.input_audio_transcription.completed" -> {
                 val itemId = event.optString("item_id", "default")
-                val transcript = event.optString("transcript").trim()
-                _state.update { it.copy(voiceTurn = it.voiceTurn.completed(itemId, transcript)) }
+                transcript.completed(itemId, event.optString("transcript").trim())
                 pending.update { it.finished(itemId) }
-                partialTranscripts.remove(itemId)
-                if (transcript.isNotEmpty()) {
-                    completedTranscripts.add(transcript)
-                }
-                publishTranscript()
             }
 
             "conversation.item.input_audio_transcription.failed" -> {
@@ -326,16 +322,6 @@ class OpenAIRealtimeASRController(
             else -> {
                 Log.v(TAG, "Ignored realtime event: $type")
             }
-        }
-    }
-
-    private fun publishTranscript() {
-        val transcript = (completedTranscripts + partialTranscripts.values)
-            .filter { it.isNotBlank() }
-            .joinToString(" ")
-        _state.update { it.copy(transcript = transcript, errorMessage = null) }
-        scope.launch {
-            onTranscriptChange?.invoke(transcript)
         }
     }
 

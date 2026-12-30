@@ -60,7 +60,12 @@ class MiMoASRController(
     private val httpClient: OkHttpClient,
     private val provider: ASRProviderSetting.MiMo
 ) : ASRController {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate + kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
+            Log.e(TAG, "MiMo ASR coroutine error", e)
+            setError(e.message ?: "Microphone initialization failed")
+        }
+    )
 
     private val _state = MutableStateFlow(ASRState(isAvailable = true))
     override val state: StateFlow<ASRState> = _state.asStateFlow()
@@ -137,26 +142,30 @@ class MiMoASRController(
     private fun startRecorder() {
         recorderJob?.cancel()
         recorderJob = scope.launch(Dispatchers.IO) {
-            val sampleRate = provider.sampleRate
-            val minBufferSize = AudioRecord.getMinBufferSize(
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            val bufferSize = minBufferSize
-                .coerceAtLeast(sampleRate / 10 * 2)
-                .coerceAtLeast(4096)
-
-            val recorder = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                bufferSize * 2
-            )
-            audioRecord = recorder
-
             try {
+                val sampleRate = provider.sampleRate
+                val minBufferSize = AudioRecord.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                check(minBufferSize > 0) { "Invalid AudioRecord minBufferSize: $minBufferSize" }
+                val bufferSize = minBufferSize
+                    .coerceAtLeast(sampleRate / 10 * 2)
+                    .coerceAtLeast(4096)
+
+                val recorder = AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize * 2
+                )
+                check(recorder.state == AudioRecord.STATE_INITIALIZED) {
+                    recorder.release()
+                    "AudioRecord failed to initialize"
+                }
+                audioRecord = recorder
                 recorder.startRecording()
                 val buffer = ByteArray(bufferSize)
                 val segmentMs = provider.segmentDurationSec.coerceAtLeast(0) * 1000L

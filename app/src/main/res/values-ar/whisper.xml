@@ -1,0 +1,8 @@
+<resources>
+    <string name="setting_asr_whisper_dictation">للإملاء الصوتي في المحادثة فقط</string>
+    <string name="setting_asr_whisper_dictation_desc">اضغط على «إيقاف» لرفع التسجيل إلى المزوّد الذي اخترته. بعد 12 دقيقة و30 ثانية، يتوقف التسجيل ويُرفع تلقائيًا. اضغط على «إلغاء» للتوقف عن انتظار تحويل التسجيل إلى نص. تتطلب المكالمات الصوتية ومكالمات الفيديو مزوّدًا يدعم تحويل الكلام إلى نص في الوقت الفعلي.</string>
+    <string name="setting_asr_whisper_url_desc">أدخل عنوان URL الأساسي لواجهة API متوافقة مع OpenAI (مع إضافة \u2066/v1\u2069 عند الحاجة)، أو العنوان الكامل الذي ينتهي بـ \u2066/audio/transcriptions\u2069. عند إدخال اسم المضيف فقط، يُستخدم المسار \u2066/v1/audio/transcriptions\u2069.</string>
+    <string name="setting_asr_whisper_key_desc">المفتاح مطلوب لخدمة OpenAI. اترك الحقل فارغًا إذا كنت تستضيف الخدمة بنفسك ولا تتطلب مصادقة.</string>
+    <string name="setting_asr_whisper_model_desc">أدخل whisper-1 أو gpt-4o-transcribe أو معرّف النموذج الذي يحدده المزوّد.</string>
+    <string name="whisper_call_unsupported">يدعم Whisper (HTTP) الإملاء الصوتي في المحادثة فقط. للمكالمات، اختر مزوّدًا يدعم التعرّف على الكلام في الوقت الفعلي.</string>
+</resources>

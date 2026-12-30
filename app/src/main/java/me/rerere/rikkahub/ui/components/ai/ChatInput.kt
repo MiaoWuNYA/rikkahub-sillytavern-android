@@ -83,6 +83,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.LifecycleStartEffect
 import me.rerere.ui.toast.ToastType
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.CancellationException
@@ -285,6 +286,11 @@ fun ChatInput(
 
     val asr = LocalASRState.current
     val asrState by asr.state.collectAsState()
+    if (asr.isBatchDictation) {
+        LifecycleStartEffect(asr, state) {
+            onStopOrDispose { asr.cancelDictation() }
+        }
+    }
     val hapticFeedback = LocalHapticFeedback.current
     val soundEffectPlayer: SoundEffectPlayer = koinInject()
     LaunchedEffect(Unit) {
@@ -531,6 +537,7 @@ fun ChatInput(
                             if (!voiceState.isActive && (asrState.isAvailable || asrState.isRecording)) {
                                 AsrButton(
                                     state = asrState,
+                                    cancelPending = asr.isBatchDictation && asrState.status == ASRStatus.Stopping,
                                     onClick = {
                                         when (asrState.status) {
                                             ASRStatus.Listening -> asr.stop()
@@ -540,14 +547,23 @@ fun ChatInput(
                                                 } else {
                                                     asrBaseText = state.textContent.text.toString()
                                                     asr.start { transcript ->
+                                                        val base = if (asr.isBatchDictation) {
+                                                            state.textContent.text.toString()
+                                                        } else {
+                                                            asrBaseText
+                                                        }
                                                         val spacer =
-                                                            if (asrBaseText.isBlank() || transcript.isBlank()) "" else " "
-                                                        state.setMessageText(asrBaseText + spacer + transcript)
+                                                            if (base.isBlank() || transcript.isBlank()) "" else " "
+                                                        state.setMessageText(base + spacer + transcript)
                                                     }
                                                 }
                                             }
 
-                                            ASRStatus.Connecting, ASRStatus.Stopping -> {}
+                                            ASRStatus.Stopping -> {
+                                                if (asr.isBatchDictation) asr.cancelDictation()
+                                            }
+
+                                            ASRStatus.Connecting -> {}
                                         }
                                     }
                                 )

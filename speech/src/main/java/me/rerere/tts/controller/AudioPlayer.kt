@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -44,7 +45,11 @@ class AudioPlayer(context: Context) {
     fun resume() = player.play()
     fun stop() = player.stop()
     fun clear() = player.clearMediaItems()
-    fun release() = player.release()
+    fun release() {
+        stopPositionUpdates()
+        scope.cancel()
+        player.release()
+    }
     fun seekBy(ms: Long) = player.seekTo(player.currentPosition + ms)
     fun setSpeed(speed: Float) {
         player.playbackParameters = PlaybackParameters(speed)
@@ -126,9 +131,13 @@ class AudioPlayer(context: Context) {
         }
         player.addListener(listener)
         cont.invokeOnCancellation {
-            player.removeListener(listener)
-            player.stop()
-            stopPositionUpdates()
+            scope.launch(Dispatchers.Main.immediate) {
+                runCatching {
+                    player.removeListener(listener)
+                    player.stop()
+                }
+                stopPositionUpdates()
+            }
         }
     }
 

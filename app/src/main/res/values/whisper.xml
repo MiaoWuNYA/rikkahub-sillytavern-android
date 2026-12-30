@@ -1,0 +1,8 @@
+<resources>
+    <string name="setting_asr_whisper_dictation">Chat dictation only</string>
+    <string name="setting_asr_whisper_dictation_desc">Tap Stop to upload the recording to your provider. At 12 min 30 sec, recording stops and uploads automatically. Tap Cancel to stop waiting for transcription. Voice and video calls require a streaming provider.</string>
+    <string name="setting_asr_whisper_url_desc">Enter an OpenAI-compatible API base URL (including /v1 if needed) or a full /audio/transcriptions URL. A bare host uses /v1/audio/transcriptions.</string>
+    <string name="setting_asr_whisper_key_desc">Required for OpenAI. Leave blank for a self-hosted service without authentication.</string>
+    <string name="setting_asr_whisper_model_desc">Use whisper-1, gpt-4o-transcribe, or the model ID specified by your provider.</string>
+    <string name="whisper_call_unsupported">Whisper (HTTP) supports chat dictation only. Select a streaming speech recognition provider for calls.</string>
+</resources>

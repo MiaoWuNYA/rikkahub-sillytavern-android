@@ -4,12 +4,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import me.rerere.asr.ASRProviderSetting
 import me.rerere.rikkahub.R
@@ -22,6 +25,7 @@ import me.rerere.ui.components.OutlinedNumberInput
 val ASRProviderSetting.typeName: String
     get() = when (this) {
         is ASRProviderSetting.OpenAIRealtime -> "OpenAI Realtime"
+        is ASRProviderSetting.OpenAIWhisper -> "OpenAI Whisper (HTTP)"
         is ASRProviderSetting.DashScope -> "DashScope"
         is ASRProviderSetting.Volcengine -> "Volcengine"
         is ASRProviderSetting.MiMo -> "MiMo"
@@ -62,12 +66,85 @@ fun ASRProviderConfigure(
         CardGroup {
             when (setting) {
                 is ASRProviderSetting.OpenAIRealtime -> openAIRealtimeASRItems(setting, onValueChange)
+                is ASRProviderSetting.OpenAIWhisper -> whisperASRItems(setting, onValueChange)
                 is ASRProviderSetting.DashScope -> dashScopeASRItems(setting, onValueChange)
                 is ASRProviderSetting.Volcengine -> volcengineASRItems(setting, onValueChange)
                 is ASRProviderSetting.MiMo -> miMoASRItems(setting, onValueChange)
                 is ASRProviderSetting.Step -> stepASRItems(setting, onValueChange)
             }
         }
+    }
+}
+
+private fun CardGroupScope.whisperASRItems(
+    setting: ASRProviderSetting.OpenAIWhisper,
+    onValueChange: (ASRProviderSetting) -> Unit,
+) {
+    item(
+        headlineContent = { Text(stringResource(R.string.setting_asr_whisper_dictation)) },
+        supportingContent = { Text(stringResource(R.string.setting_asr_whisper_dictation_desc)) },
+    )
+    formItem(
+        headlineContent = { Text(stringResource(R.string.setting_asr_configure_base_url)) },
+        supportingContent = { Text(stringResource(R.string.setting_asr_whisper_url_desc)) },
+    ) {
+        OutlinedTextField(
+            value = setting.baseUrl,
+            onValueChange = { onValueChange(setting.copy(baseUrl = it)) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            placeholder = { Text("https://api.openai.com/v1") },
+        )
+    }
+    formItem(
+        headlineContent = { Text(stringResource(R.string.setting_asr_configure_api_key)) },
+        supportingContent = { Text(stringResource(R.string.setting_asr_whisper_key_desc)) },
+    ) {
+        OutlinedTextField(
+            value = setting.apiKey,
+            onValueChange = { onValueChange(setting.copy(apiKey = it)) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            visualTransformation = PasswordVisualTransformation(),
+            placeholder = { Text("sk-…") },
+        )
+    }
+    formItem(
+        headlineContent = { Text(stringResource(R.string.setting_asr_configure_model)) },
+        supportingContent = { Text(stringResource(R.string.setting_asr_whisper_model_desc)) },
+    ) {
+        OutlinedTextField(
+            value = setting.model,
+            onValueChange = { onValueChange(setting.copy(model = it)) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            placeholder = { Text("whisper-1") },
+        )
+    }
+    formItem(
+        headlineContent = { Text(stringResource(R.string.setting_asr_configure_language)) },
+        supportingContent = { Text(stringResource(R.string.setting_asr_configure_language_iso_desc)) },
+    ) {
+        OutlinedTextField(
+            value = setting.language,
+            onValueChange = { onValueChange(setting.copy(language = it)) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            placeholder = { Text("auto") },
+        )
+    }
+    formItem(
+        headlineContent = { Text(stringResource(R.string.setting_asr_configure_prompt)) },
+        supportingContent = { Text(stringResource(R.string.setting_asr_configure_prompt_desc)) },
+    ) {
+        OutlinedTextField(
+            value = setting.prompt,
+            onValueChange = { onValueChange(setting.copy(prompt = it)) },
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 2,
+        )
     }
 }
 

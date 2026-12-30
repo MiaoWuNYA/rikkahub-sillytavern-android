@@ -1,0 +1,8 @@
+<resources>
+    <string name="setting_asr_whisper_dictation">Только голосовой ввод в чате</string>
+    <string name="setting_asr_whisper_dictation_desc">Нажмите «Остановить», чтобы отправить запись выбранному провайдеру. Через 12 мин 30 с запись автоматически остановится и будет отправлена. Чтобы перестать ждать расшифровку, нажмите «Отмена». Для голосовых и видеозвонков нужен провайдер с распознаванием речи в реальном времени.</string>
+    <string name="setting_asr_whisper_url_desc">Введите базовый URL совместимого с OpenAI API (при необходимости добавьте /v1) или полный URL с окончанием /audio/transcriptions. Если указать только имя хоста, будет использован путь /v1/audio/transcriptions.</string>
+    <string name="setting_asr_whisper_key_desc">Для OpenAI ключ обязателен. Если ваш собственный сервис не требует аутентификации, оставьте поле пустым.</string>
+    <string name="setting_asr_whisper_model_desc">Укажите whisper-1, gpt-4o-transcribe или идентификатор модели, предоставленный провайдером.</string>
+    <string name="whisper_call_unsupported">Whisper (HTTP) поддерживает только голосовой ввод в чате. Для звонков выберите провайдера с распознаванием речи в реальном времени.</string>
+</resources>

@@ -34,8 +34,6 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
-import java.util.Collections
-import java.util.concurrent.ConcurrentHashMap
 
 private const val TAG = "DashScopeASR"
 private const val MAX_WEBSOCKET_QUEUE_BYTES = 100_000L
@@ -46,7 +44,12 @@ class DashScopeASRController(
     private val httpClient: OkHttpClient,
     private val provider: ASRProviderSetting.DashScope
 ) : ASRController {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate + kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
+            Log.e(TAG, "DashScope ASR coroutine error", e)
+            setError(e.message ?: "Microphone initialization failed")
+        }
+    )
 
     private val _state = MutableStateFlow(ASRState(isAvailable = true))
     override val state: StateFlow<ASRState> = _state.asStateFlow()
@@ -55,9 +58,6 @@ class DashScopeASRController(
     private var recorderJob: Job? = null
     private var finishTimeoutJob: Job? = null
     private var audioRecord: AudioRecord? = null
-    private var onTranscriptChange: ((String) -> Unit)? = null
-    private val completedTranscripts = Collections.synchronizedList(mutableListOf<String>())
-    private val partialTranscripts = ConcurrentHashMap<String, String>()
 
     override fun start(onTranscriptChange: (String) -> Unit) {
         if (state.value.isRecording) return
@@ -70,9 +70,7 @@ class DashScopeASRController(
             return
         }
 
-        this.onTranscriptChange = onTranscriptChange
-        completedTranscripts.clear()
-        partialTranscripts.clear()
+        val transcript = RealtimeTranscript(_state) { text -> scope.launch { onTranscriptChange(text) } }
         _state.update {
             ASRState(
                 status = ASRStatus.Connecting,
@@ -100,7 +98,7 @@ class DashScopeASRController(
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (this@DashScopeASRController.webSocket === webSocket) {
-                    handleServerEvent(webSocket, text)
+                    handleServerEvent(webSocket, text, transcript)
                 }
             }
 
@@ -206,25 +204,29 @@ class DashScopeASRController(
     private fun startRecorder(socket: WebSocket) {
         recorderJob?.cancel()
         recorderJob = scope.launch(Dispatchers.IO) {
-            val minBufferSize = AudioRecord.getMinBufferSize(
-                provider.sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            val bufferSize = minBufferSize
-                .coerceAtLeast(provider.sampleRate / 10 * 2)
-                .coerceAtLeast(4096)
-
-            val recorder = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                provider.sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                bufferSize * 2
-            )
-            audioRecord = recorder
-
             try {
+                val minBufferSize = AudioRecord.getMinBufferSize(
+                    provider.sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                check(minBufferSize > 0) { "Invalid AudioRecord minBufferSize: $minBufferSize" }
+                val bufferSize = minBufferSize
+                    .coerceAtLeast(provider.sampleRate / 10 * 2)
+                    .coerceAtLeast(4096)
+
+                val recorder = AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    provider.sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize * 2
+                )
+                check(recorder.state == AudioRecord.STATE_INITIALIZED) {
+                    recorder.release()
+                    "AudioRecord failed to initialize"
+                }
+                audioRecord = recorder
                 recorder.startRecording()
                 val buffer = ByteArray(bufferSize)
                 while (isActive) {
@@ -257,7 +259,7 @@ class DashScopeASRController(
         }
     }
 
-    private fun handleServerEvent(socket: WebSocket, text: String) {
+    private fun handleServerEvent(socket: WebSocket, text: String, transcript: RealtimeTranscript) {
         val event = runCatching { JSONObject(text) }.getOrElse {
             Log.w(TAG, "Invalid realtime event: $text", it)
             return
@@ -265,21 +267,18 @@ class DashScopeASRController(
 
         when (val type = event.optString("type")) {
             "input_audio_buffer.speech_started" -> {
-                val id = event.optString("item_id")
-                _state.update { it.copy(voiceTurn = it.voiceTurn.started(id)) }
+                transcript.started(event.optString("item_id"))
             }
 
             "input_audio_buffer.speech_stopped" -> {
-                val id = event.optString("item_id")
-                _state.update { it.copy(voiceTurn = it.voiceTurn.stopped(id)) }
+                transcript.stopped(event.optString("item_id"))
             }
 
             "conversation.item.input_audio_transcription.delta" -> {
                 val itemId = event.optString("item_id", "default")
                 val delta = event.optString("delta")
                 if (delta.isNotEmpty()) {
-                    partialTranscripts[itemId] = (partialTranscripts[itemId] ?: "") + delta
-                    publishTranscript()
+                    transcript.preview(itemId, delta, append = true)
                 }
             }
 
@@ -287,20 +286,13 @@ class DashScopeASRController(
                 val itemId = event.optString("item_id", "default")
                 val preview = event.optString("text") + event.optString("stash")
                 if (preview.isNotEmpty()) {
-                    partialTranscripts[itemId] = preview
-                    publishTranscript()
+                    transcript.preview(itemId, preview, append = false)
                 }
             }
 
             "conversation.item.input_audio_transcription.completed" -> {
                 val itemId = event.optString("item_id", "default")
-                val transcript = event.optString("transcript").trim()
-                _state.update { it.copy(voiceTurn = it.voiceTurn.completed(itemId, transcript)) }
-                partialTranscripts.remove(itemId)
-                if (transcript.isNotEmpty()) {
-                    completedTranscripts.add(transcript)
-                }
-                publishTranscript()
+                transcript.completed(itemId, event.optString("transcript").trim())
             }
 
             "conversation.item.input_audio_transcription.failed" -> {
@@ -308,8 +300,7 @@ class DashScopeASRController(
                 val error = event.optJSONObject("error")
                 val message = error?.optString("message") ?: "ASR transcription failed"
                 Log.e(TAG, "DashScope ASR transcription failed: $message")
-                partialTranscripts.remove(itemId)
-                publishTranscript()
+                transcript.failed(itemId)
                 _state.update { it.copy(errorMessage = message) }
             }
 
@@ -329,16 +320,6 @@ class DashScopeASRController(
             else -> {
                 Log.v(TAG, "Ignored realtime event: $type")
             }
-        }
-    }
-
-    private fun publishTranscript() {
-        val transcript = (completedTranscripts + partialTranscripts.values)
-            .filter { it.isNotBlank() }
-            .joinToString(" ")
-        _state.update { it.copy(transcript = transcript, errorMessage = null) }
-        scope.launch {
-            onTranscriptChange?.invoke(transcript)
         }
     }
 
