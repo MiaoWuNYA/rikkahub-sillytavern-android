@@ -20,11 +20,11 @@ object PptxParser {
                 val slides = mutableListOf<SlideContent>()
 
                 // Find all slide XML files and sort them by number
-                val slideEntries = zipFile.entries().toList()
-                    .filter { it.name.matches(Regex("ppt/slides/slide\\d+\\.xml")) }
-                    .sortedBy { entry ->
-                        entry.name.substringAfter("slide").substringBefore(".xml").toIntOrNull() ?: 0
-                    }
+                val slidePath = Regex("ppt/slides/slide(\\d+)\\.xml")
+                val slideEntries = zipFile.entries().asSequence().mapNotNull { entry ->
+                    val number = slidePath.matchEntire(entry.name)?.groupValues?.get(1)?.toLongOrNull()
+                    number?.let { it to entry }
+                }.sortedBy { it.first }.map { it.second }.toList()
 
                 if (slideEntries.isEmpty()) {
                     return "No slides found in PPTX file"
