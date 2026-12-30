@@ -1,14 +1,11 @@
 package me.rerere.rikkahub.ui.pages.rescue
 
 import android.app.Application
-import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.datastore.Settings
@@ -17,12 +14,13 @@ import me.rerere.rikkahub.data.db.dao.ConversationDAO
 import me.rerere.rikkahub.data.db.dao.MessageNodeDAO
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
-import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.LightConversationEntity
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.sync.ForeignBackupCompat
 import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.ui.hooks.writeStringPreference
+import me.rerere.rikkahub.ui.pages.assistant.cleanupAssistantFiles
 import me.rerere.rikkahub.utils.CrashHandler
 import me.rerere.rikkahub.utils.JsonInstant
 import java.io.File
@@ -45,7 +43,7 @@ data class RescueMessage(
  */
 class RescueVM(
     private val context: Application,
-    private val settingsStore: SettingsStore,
+    internal val settingsStore: SettingsStore,
     private val conversationRepository: ConversationRepository,
     private val conversationDAO: ConversationDAO,
     private val messageNodeDAO: MessageNodeDAO,
@@ -53,11 +51,7 @@ class RescueVM(
     private val memoryRepository: MemoryRepository,
     private val filesManager: FilesManager,
 ) : ViewModel() {
-    val settings: StateFlow<Settings> = settingsStore.settingsFlow.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.Eagerly,
-        initialValue = Settings.dummy(),
-    )
+    val settings: StateFlow<Settings> = settingsStore.settingsFlow
 
     // 每个角色卡名下的对话数，用来在删除前让人看清代价
     private val _conversationCounts = MutableStateFlow<Map<Uuid, Int>>(emptyMap())
@@ -171,23 +165,26 @@ class RescueVM(
 
     // 与角色卡详情页的删除保持同一套清理顺序，避免头像/记忆/对话成为孤儿
     fun deleteAssistant(assistant: Assistant, onDone: (Boolean) -> Unit) {
+        val current = settings.value
+        if (current.init || !current.canEditAssistants || current.assistants.size <= 1 || _busy.value) {
+            onDone(false)
+            return
+        }
         viewModelScope.launch {
             _busy.value = true
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
-                    val uris = buildList {
-                        (assistant.avatar as? Avatar.Image)?.let { add(it.url.toUri()) }
-                        assistant.background?.let { add(it.toUri()) }
-                    }
-                    if (uris.isNotEmpty()) filesManager.deleteChatFiles(uris)
-
+                    lateinit var removed: Assistant
+                    var wasCurrent = false
                     settingsStore.update { settings ->
-                        if (settings.assistants.size <= 1) return@update settings
-                        settings.copy(assistants = settings.assistants.filter { it.id != assistant.id })
+                        check(settings.canEditAssistants && settings.assistants.size > 1)
+                        removed = settings.assistants.single { it.id == assistant.id }
+                        wasCurrent = settings.assistantId == removed.id
+                        settings.copy(assistants = settings.assistants.filterNot { it.id == removed.id })
                     }
-                    if (settingsStore.settingsFlow.value.assistants.any { it.id == assistant.id }) {
-                        return@runCatching
-                    }
+                    check(settingsStore.settingsFlow.value.assistants.none { it.id == removed.id })
+                    if (wasCurrent) context.writeStringPreference("lastConversationId", null)
+                    filesManager.cleanupAssistantFiles(removed, settingsStore)
                     memoryRepository.deleteFilesOfAssistant(assistant.id.toString())
                     conversationRepository.deleteConversationOfAssistant(assistant.id)
                 }.isSuccess

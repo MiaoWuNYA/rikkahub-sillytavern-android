@@ -1,0 +1,11 @@
+<resources>
+    <string name="safe_cards_title">بطاقات الشخصيات المستوردة مؤخرًا</string>
+    <string name="safe_cards_hint">تُعرض أحدث 5 بطاقات حسب وقت الاستيراد. أما البطاقات القديمة التي لم يُسجّل وقت استيرادها فتُعرض بترتيب عكسي بدءًا من نهاية القائمة. يؤدي التبديل إلى وضع النص فقط إلى تعطيل عرض واجهة الويب للبطاقة وقواعد التعبيرات النمطية المضمّنة فيها، مع الاحتفاظ بمحتواها والمحادثات.</string>
+    <string name="safe_cards_empty">لم يتم العثور على بطاقات مستوردة.</string>
+    <string name="safe_cards_unavailable">تعذّرت قراءة قائمة المساعدين أو التحديد الحالي. تم تعطيل تعديل البطاقات لحماية بياناتك.</string>
+    <string name="safe_cards_downgrade">التبديل إلى النص فقط</string>
+    <string name="safe_cards_downgraded">نص فقط</string>
+    <string name="safe_cards_remove">إزالة البطاقة</string>
+    <string name="safe_cards_remove_title">هل تريد إزالة «%1$s»؟</string>
+    <string name="safe_cards_remove_warning">ستُزال البطاقة وإعداداتها نهائيًا. ستبقى المحادثات والذكريات والملفات على الجهاز، لكن قد يتعذّر الوصول إليها لاحقًا. إذا كانت هذه هي البطاقة الحالية، فسيتم اختيار مساعد آخر. أنشئ نسخة احتياطية من بياناتك أولًا.</string>
+</resources>

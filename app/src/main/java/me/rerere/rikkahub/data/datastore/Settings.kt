@@ -155,6 +155,7 @@ data class Settings(
     val proactiveMessageSetting: ProactiveMessageSetting = ProactiveMessageSetting(), // AI 主动发消息
     val securitySetting: SecuritySetting = SecuritySetting(),           // 安全设置（工具调用审批策略）
     val browserSettings: BrowserSettings = BrowserSettings(),           // AI 浏览器代理（可见的 WebView）
+    @Transient internal val failedFields: Set<String> = emptySet(),
 ) {
     /** 所有全局正则：各分组按列表顺序拼接。派生视图，不单独持久化。 */
     val globalRegexes: List<AssistantRegex>

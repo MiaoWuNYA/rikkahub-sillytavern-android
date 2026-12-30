@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -33,7 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,7 +48,6 @@ import me.rerere.rikkahub.data.repository.LightConversationEntity
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.CardGroupIcon
-import me.rerere.rikkahub.ui.components.ui.UIAvatar
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.pages.backup.BackupVM
 import me.rerere.rikkahub.ui.pages.backup.components.BackupDialog
@@ -70,7 +68,8 @@ fun DataRescuePage(
     backupVM: BackupVM = koinViewModel(),
 ) {
     val toaster = LocalToaster.current
-    val context = LocalContext.current
+    val resources = LocalResources.current
+    val defaultName = stringResource(R.string.assistant_page_default_assistant)
     val settings by vm.settings.collectAsStateWithLifecycle()
     val conversationCounts by vm.conversationCounts.collectAsStateWithLifecycle()
     val conversations by vm.conversations.collectAsStateWithLifecycle()
@@ -78,6 +77,7 @@ fun DataRescuePage(
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     var showRestartDialog by remember { mutableStateOf(false) }
+    var savingCard by remember { mutableStateOf(false) }
     var assistantToDelete by remember { mutableStateOf<Assistant?>(null) }
     var repairConversation by remember { mutableStateOf<LightConversationEntity?>(null) }
     var crashStack by remember { mutableStateOf<String?>(null) }
@@ -85,8 +85,8 @@ fun DataRescuePage(
 
     val onActionDone: (Boolean) -> Unit = { ok ->
         toaster.show(
-            if (ok) context.getString(R.string.rescue_page_action_success)
-            else context.getString(R.string.rescue_page_action_failed),
+            if (ok) resources.getString(R.string.rescue_page_action_success)
+            else resources.getString(R.string.rescue_page_action_failed),
             type = if (ok) ToastType.Success else ToastType.Error,
         )
     }
@@ -120,6 +120,10 @@ fun DataRescuePage(
                 RescueBackupSection(vm = backupVM, onShowRestartDialog = { showRestartDialog = true })
             }
 
+            if (!settings.init) item {
+                RecentCardRescue(settings, vm.settingsStore, enabled = !busy && !savingCard) { savingCard = it }
+            }
+
             item {
                 val containerColor = MaterialTheme.colorScheme.errorContainer
                 val contentColor = MaterialTheme.colorScheme.onErrorContainer
@@ -135,7 +139,7 @@ fun DataRescuePage(
                     item(
                         onClick = {
                             vm.clearCrashRecord()
-                            toaster.show(context.getString(R.string.rescue_page_action_success), type = ToastType.Success)
+                            toaster.show(resources.getString(R.string.rescue_page_action_success), type = ToastType.Success)
                         },
                         leadingContent = { CardGroupIcon(HugeIcons.DatabaseRestore) },
                         headlineContent = { Text(stringResource(R.string.rescue_page_crash_clear)) },
@@ -143,21 +147,18 @@ fun DataRescuePage(
                 }
             }
 
-            item {
+            if (settings.canEditAssistants) item {
                 val containerColor = MaterialTheme.colorScheme.secondaryContainer
                 val contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                 CardGroup(title = { Text(stringResource(R.string.rescue_page_assistant_title)) }) {
                     settings.assistants.forEach { assistant ->
                         item(
-                            onClick = { assistantToDelete = assistant },
-                            leadingContent = {
-                                UIAvatar(
-                                    name = assistant.name.ifBlank { stringResource(R.string.assistant_page_default_assistant) },
-                                    value = assistant.avatar,
-                                    modifier = Modifier.size(40.dp),
-                                )
+                            onClick = if (busy || savingCard || settings.assistants.size <= 1) null else {
+                                { assistantToDelete = assistant }
                             },
-                            headlineContent = { Text(assistant.name.ifBlank { stringResource(R.string.assistant_page_default_assistant) }) },
+                            headlineContent = {
+                                Text(assistant.rescueLabel(defaultName), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            },
                             supportingContent = {
                                 Text(
                                     stringResource(
@@ -210,7 +211,7 @@ fun DataRescuePage(
             title = stringResource(R.string.rescue_page_assistant_title),
             text = stringResource(
                 R.string.rescue_page_assistant_delete_confirm,
-                assistant.name.ifBlank { stringResource(R.string.assistant_page_default_assistant) },
+                assistant.rescueLabel(defaultName),
                 count,
             ),
             confirmText = stringResource(R.string.confirm),

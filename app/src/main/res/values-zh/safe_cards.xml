@@ -1,0 +1,11 @@
+<resources>
+    <string name="safe_cards_title">最近导入的角色卡</string>
+    <string name="safe_cards_hint">按导入时间显示最近 5 张卡，旧卡按列表倒序。降级会关闭该卡的前端渲染和卡内正则，保留卡片内容和对话。</string>
+    <string name="safe_cards_empty">未找到导入的角色卡。</string>
+    <string name="safe_cards_unavailable">无法读取助手列表或当前选择。为保护原数据，已停用角色卡操作。</string>
+    <string name="safe_cards_downgrade">一键降级为纯文本</string>
+    <string name="safe_cards_downgraded">已降级为纯文本</string>
+    <string name="safe_cards_remove">移除角色卡</string>
+    <string name="safe_cards_remove_title">移除「%1$s」？</string>
+    <string name="safe_cards_remove_warning">角色卡及其设置将永久移除。对话、记忆和文件会保留在本机，但可能无法再访问。移除当前卡时会自动切换助手。建议先备份。</string>
+</resources>

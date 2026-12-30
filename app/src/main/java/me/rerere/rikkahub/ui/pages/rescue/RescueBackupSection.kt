@@ -47,6 +47,7 @@ fun RescueBackupSection(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val selectedItems by vm.localBackupItems.collectAsStateWithLifecycle()
+    val settings by vm.settings.collectAsStateWithLifecycle()
     var isExporting by remember { mutableStateOf(false) }
     var isRestoring by remember { mutableStateOf(false) }
     var showImportConfirm by remember { mutableStateOf(false) }
@@ -158,8 +159,10 @@ fun RescueBackupSection(
         }
         item(
             onClick = {
-                exportType = "local"
-                createDocumentLauncher.launch("rikkahub_backup_$timestamp.zip")
+                if (!settings.init) {
+                    exportType = "local"
+                    createDocumentLauncher.launch("rikkahub_backup_$timestamp.zip")
+                }
             },
             leadingContent = { BackupActionIcon(HugeIcons.FileExport, loading = isExporting && exportType == "local") },
             headlineContent = { Text(stringResource(R.string.backup_page_local_backup_export)) },
@@ -167,8 +170,10 @@ fun RescueBackupSection(
         )
         item(
             onClick = {
-                exportType = "upstream"
-                createDocumentLauncher.launch("rikkahub_upstream_backup_$timestamp.zip")
+                if (!settings.init) {
+                    exportType = "upstream"
+                    createDocumentLauncher.launch("rikkahub_upstream_backup_$timestamp.zip")
+                }
             },
             leadingContent = { BackupActionIcon(HugeIcons.FileExport, loading = isExporting && exportType == "upstream") },
             headlineContent = { Text(stringResource(R.string.backup_page_export_upstream)) },

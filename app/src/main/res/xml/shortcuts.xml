@@ -8,6 +8,7 @@
         android:shortcutLongLabel="@string/shortcut_take_picture">
         <intent
             android:action="android.intent.action.VIEW"
+            android:targetPackage="me.rerere.rikkahub.huadeng"
             android:targetClass="me.rerere.rikkahub.ui.activity.ShortcutHandlerActivity"
             android:data="rikkahub://shortcut" />
         <categories android:name="android.shortcut.conversation" />
@@ -20,6 +21,7 @@
         android:shortcutLongLabel="@string/translator_page_title">
         <intent
             android:action="me.rerere.rikkahub.action.TRANSLATE"
+            android:targetPackage="me.rerere.rikkahub.huadeng"
             android:targetClass="me.rerere.rikkahub.RouteActivity" />
     </shortcut>
     <shortcut
@@ -30,6 +32,7 @@
         android:shortcutLongLabel="@string/shortcut_media_creation">
         <intent
             android:action="me.rerere.rikkahub.action.MEDIA_CREATION"
+            android:targetPackage="me.rerere.rikkahub.huadeng"
             android:targetClass="me.rerere.rikkahub.RouteActivity" />
     </shortcut>
     <shortcut
@@ -40,6 +43,7 @@
         android:shortcutLongLabel="@string/rescue_page_title">
         <intent
             android:action="me.rerere.rikkahub.action.DATA_RESCUE"
+            android:targetPackage="me.rerere.rikkahub.huadeng"
             android:targetClass="me.rerere.rikkahub.RouteActivity" />
     </shortcut>
 </shortcuts>

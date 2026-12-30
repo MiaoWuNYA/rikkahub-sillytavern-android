@@ -48,8 +48,8 @@ internal class SettingsField<T, P : Any>(
         val value = try {
             decode(stored)
         } catch (e: Throwable) {
-            Log.e(TAG, "Failed to decode settings field ${key.name}", e)
-            return settings
+            Log.e(TAG, "Failed to decode settings field ${key.name}: ${e.javaClass.simpleName}")
+            return settings.copy(failedFields = settings.failedFields + key.name)
         }
         return settings.set(value)
     }

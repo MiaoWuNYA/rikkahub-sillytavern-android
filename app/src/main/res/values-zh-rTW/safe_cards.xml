@@ -1,0 +1,11 @@
+<resources>
+    <string name="safe_cards_title">最近匯入的角色卡</string>
+    <string name="safe_cards_hint">依匯入時間顯示最近的 5 張角色卡，舊卡則依清單順序反向排列。切換為純文字會停用該卡的前端渲染和卡內的規則運算式，並保留卡片內容和對話。</string>
+    <string name="safe_cards_empty">找不到已匯入的角色卡。</string>
+    <string name="safe_cards_unavailable">無法讀取助理清單或目前選取的項目。為保護您的資料，已停用角色卡操作。</string>
+    <string name="safe_cards_downgrade">切換為純文字</string>
+    <string name="safe_cards_downgraded">已切換為純文字</string>
+    <string name="safe_cards_remove">移除角色卡</string>
+    <string name="safe_cards_remove_title">要移除「%1$s」嗎？</string>
+    <string name="safe_cards_remove_warning">這會永久移除角色卡及其設定。對話、記憶和檔案會保留在裝置上，但之後可能無法存取。若移除目前使用的角色卡，系統會自動切換至其他助理。請先備份資料。</string>
+</resources>

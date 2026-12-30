@@ -1,0 +1,11 @@
+<resources>
+    <string name="safe_cards_title">Zuletzt importierte Charakterkarten</string>
+    <string name="safe_cards_hint">Hier siehst du die 5 zuletzt importierten Karten, sortiert nach Importzeit. Ältere Karten ohne Zeitangabe erscheinen in umgekehrter Listenreihenfolge. Der Textmodus deaktiviert die Webansicht und die eingebetteten Regex-Regeln der Karte. Karteninhalt und Unterhaltungen bleiben erhalten.</string>
+    <string name="safe_cards_empty">Keine importierten Karten gefunden.</string>
+    <string name="safe_cards_unavailable">Die Assistentenliste oder die aktuelle Auswahl konnte nicht gelesen werden. Zum Schutz deiner Daten sind Änderungen an den Karten deaktiviert.</string>
+    <string name="safe_cards_downgrade">Zum Textmodus wechseln</string>
+    <string name="safe_cards_downgraded">Nur Text</string>
+    <string name="safe_cards_remove">Karte entfernen</string>
+    <string name="safe_cards_remove_title">„%1$s“ entfernen?</string>
+    <string name="safe_cards_remove_warning">Die Karte und ihre Einstellungen werden dauerhaft entfernt. Unterhaltungen, Erinnerungen und Dateien bleiben auf dem Gerät, sind aber möglicherweise nicht mehr zugänglich. Wenn du die aktuelle Karte entfernst, wird ein anderer Assistent ausgewählt. Sichere zuerst deine Daten.</string>
+</resources>
