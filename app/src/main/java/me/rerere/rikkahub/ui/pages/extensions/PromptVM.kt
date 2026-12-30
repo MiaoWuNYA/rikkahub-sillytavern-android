@@ -19,4 +19,14 @@ class PromptVM(
             settingsStore.update(fn)
         }
     }
+
+    internal fun saveSearchEdit(edit: (Settings) -> Settings?, onConflict: () -> Unit) {
+        viewModelScope.launch {
+            var conflict = false
+            settingsStore.update { latest ->
+                edit(latest) ?: latest.also { conflict = true }
+            }
+            if (conflict) onConflict()
+        }
+    }
 }

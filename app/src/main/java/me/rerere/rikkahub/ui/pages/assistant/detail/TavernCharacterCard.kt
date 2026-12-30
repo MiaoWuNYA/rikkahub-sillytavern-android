@@ -50,6 +50,9 @@ import me.rerere.rikkahub.data.model.TavernEmbeddedBook
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.utils.l10n
 import me.rerere.ui.components.FormItem
+import me.rerere.rikkahub.ui.pages.extensions.PromptContentField
+import me.rerere.rikkahub.ui.pages.extensions.PromptField
+import me.rerere.rikkahub.ui.pages.extensions.PromptMatch
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.IntTextField
 import me.rerere.rikkahub.ui.components.ui.InsertionStrategySelector
@@ -1444,7 +1447,7 @@ private fun CollapsibleEntryCard(
 
                 // ======== 展开编辑 ========
                 if (expanded) {
-                    EntryEditor(entry = entry, onUpdate = onUpdate, onCollapse = { expanded = false })
+                    EmbeddedEntryEditor(entry = entry, onUpdate = onUpdate, onCollapse = { expanded = false })
                 }
             }
         }
@@ -1452,10 +1455,11 @@ private fun CollapsibleEntryCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EntryEditor(
+internal fun EmbeddedEntryEditor(
     entry: TavernBookEntry,
     onUpdate: (TavernBookEntry) -> Unit,
     onCollapse: () -> Unit,
+    initialMatch: PromptMatch? = null,
 ) {
     // 所有字段的状态 — key用entry.id避免外部onUpdate触发remember重置
     var enabled by remember(entry.id) { mutableStateOf(!entry.disable) }
@@ -1620,12 +1624,12 @@ private fun EntryEditor(
         }
 
         // 内容
-        OutlinedTextField(
+        PromptContentField(
             value = content,
             onValueChange = { content = it },
+            initialMatch = initialMatch?.range?.takeIf { initialMatch.field == PromptField.CONTENT },
             modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 200.dp),
             textStyle = MaterialTheme.typography.bodySmall,
-            label = { Text(stringResource(R.string.prompt_page_injection_content)) },
         )
 
         // 高级设置

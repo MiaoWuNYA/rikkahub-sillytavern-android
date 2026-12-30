@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="prompt_search_tab">전체 검색</string>
+    <string name="prompt_search_label">로어북, 카드 내장 로어북, 프리셋 검색</string>
+    <string name="prompt_search_clear">검색어 지우기</string>
+    <string name="prompt_search_all">전체</string>
+    <string name="prompt_search_lorebook">로어북</string>
+    <string name="prompt_search_preset">프리셋</string>
+    <string name="prompt_search_character">캐릭터</string>
+    <string name="prompt_search_original">카드 원문</string>
+    <string name="prompt_search_original_hint">카드에 내장된 로어북은 별도의 로어북으로 변환되었습니다. 여기에는 캐릭터 카드를 내보낼 때 사용하도록 보관한 읽기 전용 원문이 표시됩니다. 채팅 프롬프트를 변경하려면 별도 로어북을 수정하세요.</string>
+    <string name="prompt_search_hint">이름, 설명, 그룹, 기본 및 보조 키워드, 본문으로 검색할 수 있습니다. 비활성화된 항목도 포함됩니다.</string>
+    <string name="prompt_search_empty">일치하는 결과가 없습니다</string>
+    <string name="prompt_search_count">검색 결과 %1$d개</string>
+    <string name="prompt_search_conflict">항목이 변경되었거나 삭제되어 수정 내용이 저장되지 않았습니다.</string>
+</resources>
