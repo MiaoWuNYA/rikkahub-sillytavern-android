@@ -19,6 +19,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.AssistantRegex
 import me.rerere.rikkahub.data.model.InjectionPosition
+import me.rerere.rikkahub.data.model.withFreshIds
 import me.rerere.rikkahub.data.model.Lorebook
 import me.rerere.rikkahub.data.model.PromptInjection
 import me.rerere.rikkahub.data.model.QuickMessage
@@ -157,14 +158,8 @@ object LorebookSerializer : ExportSerializer<Lorebook> {
                 json
             )
             if (exportData.type != type) return null
-            ExportSerializer.DefaultJson
-                .decodeFromJsonElement<Lorebook>(exportData.data)
-                .copy(
-                    id = Uuid.random(),
-                    entries = ExportSerializer.DefaultJson
-                        .decodeFromJsonElement<Lorebook>(exportData.data)
-                        .entries.map { it.copy(id = Uuid.random()) }
-                )
+            val book = ExportSerializer.DefaultJson.decodeFromJsonElement<Lorebook>(exportData.data)
+            book.withFreshIds()
         }.getOrNull()
     }
 
@@ -245,24 +240,24 @@ object LorebookSerializer : ExportSerializer<Lorebook> {
      */
     private fun tryImportSillyTavernPreset(json: String, fileName: String?): Lorebook? {
         return runCatching {
-            val entries = tryImportPresetOrdered(json) ?: tryImportPresetFlat(json)
-            if (entries == null || entries.isEmpty()) return null
-            Lorebook(
-                id = Uuid.random(),
+            val book = importOrderedBook(json) ?: Lorebook(entries = tryImportPresetFlat(json) ?: return null)
+            if (book.entries.isEmpty()) return null
+            book.copy(
                 name = fileName ?: LocalDateTime.now().toLocalString(),
                 description = l10n("SillyTavern 预设导入", "SillyTavern preset import"),
                 enabled = true,
-                entries = entries,
             )
         }.getOrNull()
     }
 
-    /** 新版预设（prompts + prompt_order）解析 */
     /**
      * 新版预设（prompts + prompt_order）解析。
      * internal 供单测直接跑真实解析流程（issue #5 的回归覆盖：未启用条目要保留）。
      */
-    internal fun tryImportPresetOrdered(json: String): List<PromptInjection.RegexInjection>? {
+    internal fun tryImportPresetOrdered(json: String): List<PromptInjection.RegexInjection>? =
+        importOrderedBook(json)?.entries
+
+    internal fun importOrderedBook(json: String): Lorebook? {
         val obj = runCatching { ExportSerializer.DefaultJson.parseToJsonElement(json) }.getOrNull() as? JsonObject
         val promptsArray = obj?.get("prompts") as? kotlinx.serialization.json.JsonArray ?: return null
         if (promptsArray.isEmpty()) return null
@@ -301,7 +296,7 @@ object LorebookSerializer : ExportSerializer<Lorebook> {
                 chatHistoryIndex < 0 || index < chatHistoryIndex -> InjectionPosition.AFTER_SYSTEM_PROMPT
                 else -> InjectionPosition.BOTTOM_OF_CHAT
             }
-            PromptInjection.RegexInjection(
+            prompt.identifier to PromptInjection.RegexInjection(
                 id = Uuid.random(),
                 name = prompt.name.ifBlank { prompt.identifier },
                 // 透传原状态：order 与 prompts 条目两处开关任一关即视为未激活，
@@ -327,7 +322,7 @@ object LorebookSerializer : ExportSerializer<Lorebook> {
                 "assistant", "2" -> me.rerere.ai.core.MessageRole.ASSISTANT
                 else -> me.rerere.ai.core.MessageRole.SYSTEM
             }
-            PromptInjection.RegexInjection(
+            prompt.identifier to PromptInjection.RegexInjection(
                 id = Uuid.random(),
                 name = prompt.name.ifBlank { prompt.identifier },
                 enabled = prompt.enabled,
@@ -338,7 +333,7 @@ object LorebookSerializer : ExportSerializer<Lorebook> {
                 constantActive = true,
             )
         }
-        return ordered + extra
+        return groupedPresetBook(ordered + extra, obj["extensions"] as? JsonObject)
     }
 
     /** 旧版预设（main_prompt 平铺字段）解析 */
