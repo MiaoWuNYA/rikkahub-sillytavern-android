@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="prompt_search_tab">Globale Suche</string>
+    <string name="prompt_search_label">Lorebooks, eingebettete Lorebooks und Presets durchsuchen</string>
+    <string name="prompt_search_clear">Suche löschen</string>
+    <string name="prompt_search_all">Alle</string>
+    <string name="prompt_search_lorebook">Lorebooks</string>
+    <string name="prompt_search_preset">Presets</string>
+    <string name="prompt_search_character">Charakter</string>
+    <string name="prompt_search_original">Kartenoriginale</string>
+    <string name="prompt_search_original_hint">Diese eingebetteten Lorebooks wurden in eigenständige Lorebooks umgewandelt. Hier siehst du die schreibgeschützten Originale für den Export der Charakterkarten. Um die Chat-Prompts zu ändern, bearbeite das eigenständige Lorebook.</string>
+    <string name="prompt_search_hint">Suche nach Name, Beschreibung, Gruppe, primären oder sekundären Schlüsselwörtern oder Inhalt. Auch deaktivierte Einträge werden durchsucht.</string>
+    <string name="prompt_search_empty">Keine Treffer gefunden</string>
+    <string name="prompt_search_count">Treffer: %1$d</string>
+    <string name="prompt_search_conflict">Dieser Eintrag wurde geändert oder entfernt. Deine Änderungen wurden nicht gespeichert.</string>
+</resources>

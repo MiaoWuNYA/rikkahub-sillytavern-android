@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="prompt_search_tab">全局搜索</string>
+    <string name="prompt_search_label">搜索世界书、角色内嵌书和预设</string>
+    <string name="prompt_search_clear">清空搜索</string>
+    <string name="prompt_search_all">全部</string>
+    <string name="prompt_search_lorebook">世界书</string>
+    <string name="prompt_search_preset">预设</string>
+    <string name="prompt_search_character">角色</string>
+    <string name="prompt_search_original">角色卡原文</string>
+    <string name="prompt_search_original_hint">这些内嵌书已转为独立世界书。此处只读展示导出角色卡时保留的原文，聊天使用的内容请在独立世界书中修改。</string>
+    <string name="prompt_search_hint">可搜索名称、描述、分组、主次关键词和正文，包含已禁用的条目。</string>
+    <string name="prompt_search_empty">没有匹配的结果</string>
+    <string name="prompt_search_count">共 %1$d 条结果</string>
+    <string name="prompt_search_conflict">目标已更改或删除，本次修改未保存。</string>
+</resources>

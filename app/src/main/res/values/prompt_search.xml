@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="prompt_search_tab">Global search</string>
+    <string name="prompt_search_label">Search lorebooks and presets</string>
+    <string name="prompt_search_clear">Clear search</string>
+    <string name="prompt_search_all">All</string>
+    <string name="prompt_search_lorebook">Lorebooks</string>
+    <string name="prompt_search_preset">Presets</string>
+    <string name="prompt_search_character">Character</string>
+    <string name="prompt_search_original">Card originals</string>
+    <string name="prompt_search_original_hint">These read-only copies were kept for character card exports. Edit the separate lorebook to change chat prompts.</string>
+    <string name="prompt_search_hint">Search by name, description, group, keyword or content. Disabled entries are included.</string>
+    <string name="prompt_search_empty">No matches found</string>
+    <string name="prompt_search_count">Results: %1$d</string>
+    <string name="prompt_search_conflict">This item changed or was removed. Your changes were not saved.</string>
+</resources>

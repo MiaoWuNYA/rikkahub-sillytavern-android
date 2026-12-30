@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="prompt_search_tab">بحث شامل</string>
+    <string name="prompt_search_label">البحث في كتب المعرفة، بما فيها المضمّنة في البطاقات، والإعدادات المسبقة</string>
+    <string name="prompt_search_clear">مسح البحث</string>
+    <string name="prompt_search_all">الكل</string>
+    <string name="prompt_search_lorebook">كتب المعرفة</string>
+    <string name="prompt_search_preset">الإعدادات المسبقة</string>
+    <string name="prompt_search_character">الشخصية</string>
+    <string name="prompt_search_original">النصوص الأصلية للبطاقات</string>
+    <string name="prompt_search_original_hint">حُوّلت كتب المعرفة المضمّنة إلى كتب مستقلة. النسخ الأصلية المعروضة هنا للقراءة فقط، وقد حُفظت لتصدير بطاقات الشخصيات. لتغيير مطالبات المحادثة، عدّل كتاب المعرفة المستقل.</string>
+    <string name="prompt_search_hint">ابحث بالاسم أو الوصف أو المجموعة أو الكلمات المفتاحية الأساسية والثانوية أو المحتوى. يشمل البحث الإدخالات المعطّلة أيضًا.</string>
+    <string name="prompt_search_empty">لا توجد نتائج مطابقة</string>
+    <string name="prompt_search_count">عدد النتائج: %1$d</string>
+    <string name="prompt_search_conflict">تغيّر هذا العنصر أو أُزيل. لم تُحفظ تعديلاتك.</string>
+</resources>

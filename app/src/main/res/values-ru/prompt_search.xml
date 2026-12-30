@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="prompt_search_tab">Глобальный поиск</string>
+    <string name="prompt_search_label">Поиск по лорбукам, включая встроенные в карточки, и пресетам</string>
+    <string name="prompt_search_clear">Очистить поиск</string>
+    <string name="prompt_search_all">Все</string>
+    <string name="prompt_search_lorebook">Лорбуки</string>
+    <string name="prompt_search_preset">Пресеты</string>
+    <string name="prompt_search_character">Персонаж</string>
+    <string name="prompt_search_original">Оригиналы из карточек</string>
+    <string name="prompt_search_original_hint">Встроенные лорбуки преобразованы в отдельные. Здесь показаны оригиналы, сохранённые для экспорта карточек персонажей. Они доступны только для чтения. Чтобы изменить промпты в чате, отредактируйте отдельный лорбук.</string>
+    <string name="prompt_search_hint">Поиск по названию, описанию, группе, основным и дополнительным ключевым словам и тексту. Отключённые записи тоже учитываются.</string>
+    <string name="prompt_search_empty">Совпадений нет</string>
+    <string name="prompt_search_count">Результатов: %1$d</string>
+    <string name="prompt_search_conflict">Этот элемент изменён или удалён. Ваши изменения не сохранены.</string>
+</resources>

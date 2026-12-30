@@ -15,6 +15,7 @@ import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.FileImport
 import me.rerere.hugeicons.stroke.Folder01
 import me.rerere.hugeicons.stroke.MagicWand01
+import me.rerere.hugeicons.stroke.Search01
 import me.rerere.hugeicons.stroke.Setting07
 import me.rerere.hugeicons.stroke.Share03
 import me.rerere.hugeicons.stroke.Tools
@@ -153,7 +154,8 @@ private enum class PromptTab(
     @param:StringRes private val labelRes: Int,
 ) : PagerTab {
     MODE_INJECTIONS(HugeIcons.MagicWand01, R.string.prompt_page_mode_injection_tab),
-    LOREBOOKS(HugeIcons.Book01, R.string.prompt_page_lorebook_tab);
+    LOREBOOKS(HugeIcons.Book01, R.string.prompt_page_lorebook_tab),
+    SEARCH(HugeIcons.Search01, R.string.prompt_search_tab);
 
     override val label: String
         @Composable get() = stringResource(labelRes)
@@ -243,6 +245,8 @@ fun PromptPage(vm: PromptVM = koinViewModel()) {
                         settings = settings,
                         onSettingsUpdate = { fn -> vm.updateSettings(fn) }
                     )
+
+                    PromptTab.SEARCH -> PromptSearchTab(settings, vm::saveSearchEdit)
                 }
             }
         }
@@ -258,15 +262,10 @@ private fun ModeInjectionTab(
     val lazyListState = rememberLazyListState()
     val toaster = LocalToaster.current
     val currentModeInjections by rememberUpdatedState(modeInjections)
+    var query by rememberSaveable { mutableStateOf("") }
+    val matches = remember(modeInjections, query) { modeInjections.searchModeInjections(query) }
     val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
-        // 用最新列表而非首次组合的快照，拖拽中列表变化不再越界
-        val current = currentModeInjections
-        if (from.index in current.indices && to.index in 0..current.size) {
-            val newList = current.toMutableList()
-            val item = newList.removeAt(from.index)
-            newList.add(to.index, item)
-            onUpdate(newList)
-        }
+        currentModeInjections.moveModeInjection(query, from.key, to.key)?.let(onUpdate)
     }
     val editState = useEditState<PromptInjection.ModeInjection> { edited ->
         val index = modeInjections.indexOfFirst { it.id == edited.id }
@@ -287,8 +286,28 @@ private fun ModeInjectionTab(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        if (modeInjections.isEmpty()) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (modeInjections.isNotEmpty() || query.isNotEmpty()) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                label = { Text(stringResource(R.string.prompt_search_label)) },
+                singleLine = true,
+                shape = RoundedCornerShape(20.dp),
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(HugeIcons.Cancel01, contentDescription = stringResource(R.string.cancel))
+                        }
+                    }
+                },
+            )
+        }
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        if (matches.isEmpty() && query.isNotBlank()) {
+            Text(stringResource(R.string.prompt_search_empty), modifier = Modifier.align(Alignment.Center))
+        } else if (modeInjections.isEmpty()) {
             ExtensionEmptyState(
                 message = stringResource(R.string.prompt_page_mode_injection_empty),
                 description = stringResource(R.string.prompt_page_empty_hint),
@@ -307,7 +326,7 @@ private fun ModeInjectionTab(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 state = lazyListState
             ) {
-                items(modeInjections, key = { it.id }) { injection ->
+                items(matches, key = { it.id }) { injection ->
                     ReorderableItem(
                         state = reorderableState,
                         key = injection.id
@@ -315,7 +334,7 @@ private fun ModeInjectionTab(
                         ModeInjectionCard(
                             injection = injection,
                             modifier = Modifier
-                                .longPressDraggableHandle()
+                                .then(if (query.isBlank()) Modifier.longPressDraggableHandle() else Modifier)
                                 .graphicsLayer {
                                     if (isDragging) {
                                         scaleX = 1.05f
@@ -364,6 +383,7 @@ private fun ModeInjectionTab(
                     }
                 }
             }
+        }
         }
     }
 
@@ -486,10 +506,11 @@ private fun ModeInjectionCard(
 }
 
 @Composable
-private fun ModeInjectionEditSheet(
+internal fun ModeInjectionEditSheet(
     injection: PromptInjection.ModeInjection,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
+    initialContentMatch: IntRange? = null,
     onEdit: (PromptInjection.ModeInjection) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -586,10 +607,10 @@ private fun ModeInjectionEditSheet(
                     }
                 }
 
-                OutlinedTextField(
+                PromptContentField(
                     value = injection.content,
                     onValueChange = { onEdit(injection.copy(content = it)) },
-                    label = { Text(stringResource(R.string.prompt_page_injection_content)) },
+                    initialMatch = initialContentMatch,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(200.dp),
@@ -1341,7 +1362,7 @@ private fun LorebookCard(
 }
 
 @Composable
-private fun LorebookEditSheet(
+internal fun LorebookEditSheet(
     book: Lorebook,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
@@ -2291,10 +2312,11 @@ private fun GroupSettingsDialog(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RegexInjectionEditDialog(
+internal fun RegexInjectionEditDialog(
     entry: PromptInjection.RegexInjection,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
+    initialMatch: PromptMatch? = null,
     onEdit: (PromptInjection.RegexInjection) -> Unit
 ) {
     var newKeyword by remember { mutableStateOf("") }
@@ -2778,10 +2800,10 @@ private fun RegexInjectionEditDialog(
                     }
                 }
 
-                OutlinedTextField(
+                PromptContentField(
                     value = entry.content,
                     onValueChange = { onEdit(entry.copy(content = it)) },
-                    label = { Text(stringResource(R.string.prompt_page_injection_content)) },
+                    initialMatch = initialMatch?.range?.takeIf { initialMatch.field == PromptField.CONTENT },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(150.dp),

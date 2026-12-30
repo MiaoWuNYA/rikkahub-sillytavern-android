@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="prompt_search_tab">全体検索</string>
+    <string name="prompt_search_label">ロアブック、カード内のロアブック、プリセットを検索</string>
+    <string name="prompt_search_clear">検索をクリア</string>
+    <string name="prompt_search_all">すべて</string>
+    <string name="prompt_search_lorebook">ロアブック</string>
+    <string name="prompt_search_preset">プリセット</string>
+    <string name="prompt_search_character">キャラクター</string>
+    <string name="prompt_search_original">カードの原文</string>
+    <string name="prompt_search_original_hint">カード内のロアブックは独立したロアブックに変換されています。ここにはカードのエクスポート用に保存した読み取り専用の原文が表示されます。チャットのプロンプトを変更するには、独立したロアブックを編集してください。</string>
+    <string name="prompt_search_hint">名前、説明、グループ、メインとサブのキーワード、本文で検索できます。無効な項目も検索対象です。</string>
+    <string name="prompt_search_empty">一致する項目はありません</string>
+    <string name="prompt_search_count">検索結果：%1$d 件</string>
+    <string name="prompt_search_conflict">この項目は変更または削除されたため、編集内容を保存できませんでした。</string>
+</resources>
